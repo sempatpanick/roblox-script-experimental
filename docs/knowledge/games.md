@@ -24,6 +24,9 @@ Source of truth is the `games` table in `sempatpanick.lua` / `sempatpanick_local
 | 93978595733734 | `violence_district.lua` | rayfield |
 | 95496064393804 | `find_the_chameleons.lua` | sempat |
 | 120336108521610 | `capybara_onsen.lua` | sempat |
+| 97410220632721 | `dropzone.lua` | sempat |
+| 116409709288055 | `dropzone.lua` | sempat |
+| 120106997279538 | `dropzone.lua` | sempat |
 
 Unlisted PlaceIds load Others after the UI picker (`games/rayfield/others.lua`, `games/windui/others.lua`, `games/sempat/others.lua`).
 

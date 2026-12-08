@@ -21,6 +21,9 @@ local games = {
 	[93978595733734] = baseURL .. "/games/rayfield/violence_district.lua",
 	[95496064393804] = baseURL .. "/games/sempat/find_the_chameleons.lua",
 	[120336108521610] = baseURL .. "/games/sempat/capybara_onsen.lua",
+	[97410220632721] = baseURL .. "/games/sempat/dropzone.lua",
+	[116409709288055] = baseURL .. "/games/sempat/dropzone.lua",
+	[120106997279538] = baseURL .. "/games/sempat/dropzone.lua",
 }
 
 local excludedGameIds = {
