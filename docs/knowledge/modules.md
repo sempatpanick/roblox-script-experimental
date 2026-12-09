@@ -34,6 +34,7 @@ WindUI counterparts in `tabs/windui/` only wrap these.
 | Path | Role |
 | --- | --- |
 | `player/character.lua` | Local character, root, walk speed, name lists |
+| `player/esp_visibility.lua` | ESP camera LOS visibility and destructible obstacle filter |
 | `player/inspect.lua` | Player inspection helpers |
 | `player/route_player.lua` | Replay recording-v2 routes |
 | `teleport/flags.lua` | `flagsPrefix` → Flag names |

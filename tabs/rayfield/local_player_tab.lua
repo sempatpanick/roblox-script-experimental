@@ -12,19 +12,34 @@
     flagsPrefix = "lp"  -- Rayfield/Sempat ConfigurationSaving flags -> lp_<suffix>
     tabIcon = "user"  -- optional; Lucide name or rbx asset id (Sempat UI)
     autoSellTripAssist = {}  -- mancing_indo: table receives .begin function
+    espEnemyOnly = true | {  -- optional; defaults ESP Enemy Only toggle and team check
+      defaultEnabled = true,
+      isTeammate = function(player, character) return false end,
+    }
+    espPlayerFilter = function(player, character, ctx) return true end  -- optional custom player filter
+    espPlayerColor = function(player, character) return Color3? end  -- optional per-player accent color
     espExtraTargets = {  -- optional game-specific extra ESP targets (e.g. bots/NPCs)
       toggleName = "Include Bots",
       toggleFlagSuffix = "espIncludeBots",
       defaultEnabled = false,
-      getTargets = function() return { { key = model, character = model, root = part, name = "...", color = Color3? } } end,
+      getTargets = function(ctx) return { { key = model, character = model, root = part, name = "...", color = Color3?, isTeammate = boolean? } } end,
+    }
+    espResolveCharacter = function(player) return player.Character end  -- optional custom character resolver
+    espVisibility = {  -- optional game-specific occlusion overrides for ESP Player Border & Visible
+      excludedFolders = { "FX", "Projectiles" },
+      shouldPassThrough = function(hitPart, rayInfo) return false end,
+      getIgnoreList = function(localCharacter) return {} end,
+      checkInterval = 0.04,
     }
     extendEspSection = function(LocalPlayerTab, ctx) end  -- optional custom UI inside ESP section
 
   Flag suffixes (when flagsPrefix is set):
     antiAfk, infiniteJump, noClip, fly, freeCamera, cameraPenetrate, centerShiftLock,
-    walkSpeed, jumpHeight, espMaxDistance, espPlayerNames, espPlayerDistance,
-    espPlayerCharacter, espPlayerLines, espAllObjects, playersInfoPlayer, carryPlayer,
-    carryNearby, rejoinMessage, animationSelection, screenOrientation
+    walkSpeed, jumpHeight, espMaxDistance, espEnemyOnly, espPlayerNames, espPlayerDistance,
+    espPlayerCharacter, espPlayerBorderVisible, espVisibleColor, espVisibleTransparency,
+    espBorderColor, espPlayerLines, espAllObjects,
+    playersInfoPlayer, carryPlayer, carryNearby, rejoinMessage, animationSelection,
+    screenOrientation
 ]]
 
 local Players = game:GetService("Players")
@@ -55,6 +70,7 @@ end
 local dropdownMod = loadFunctionModule("rayfield/dropdown")
 local formatMod = loadFunctionModule("instance/format")
 local playerMod = loadFunctionModule("player/character")
+local espVisibilityMod = loadFunctionModule("player/esp_visibility")
 local inspectMod = loadFunctionModule("player/inspect")
 local serverMod = loadFunctionModule("server/info")
 local teleportFlagsMod = loadFunctionModule("teleport/flags")
@@ -733,12 +749,65 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     local espLocalCharacterConn: RBXScriptConnection? = nil
     local espRenderStepConn: RBXScriptConnection? = nil
 
-    local function espGetPlayerRoot(player: Player): BasePart?
-        local character = player.Character
-        if not character then return nil end
-        local root = character:FindFirstChild("HumanoidRootPart")
-        if root and root:IsA("BasePart") then return root end
+    local espCustom = {
+        enemyOnly = (options.espEnemyOnly == true)
+            or (type(options.espEnemyOnly) == "table" and options.espEnemyOnly.defaultEnabled == true),
+        isTeammate = (type(options.espEnemyOnly) == "table" and type(options.espEnemyOnly.isTeammate) == "function")
+            and options.espEnemyOnly.isTeammate or nil,
+        playerFilter = type(options.espPlayerFilter) == "function" and options.espPlayerFilter or nil,
+        playerColor = type(options.espPlayerColor) == "function" and options.espPlayerColor or nil,
+        resolveCharacter = type(options.espResolveCharacter) == "function" and options.espResolveCharacter or nil,
+        visibility = type(options.espVisibility) == "table" and options.espVisibility or nil,
+    }
+
+    local espStyle = {
+        borderVisibleEnabled = false,
+        visibleColorName = "Default",
+        borderColorName = "White",
+        fillTransparency = 0.7,
+    }
+
+    local function espIsPlayerTeammate(player: Player, character: Model): boolean
+        if espCustom.isTeammate then
+            local ok, res = pcall(espCustom.isTeammate, player, character)
+            if ok then
+                return res == true
+            end
+        end
+        local lp = Players.LocalPlayer
+        if lp and lp.Team ~= nil and player.Team ~= nil then
+            return player.Team == lp.Team
+        end
+        return false
+    end
+
+    local function espResolvePlayerCharacter(player: Player): Model?
+        if espCustom.resolveCharacter then
+            local ok, char = pcall(espCustom.resolveCharacter, player)
+            if ok and typeof(char) == "Instance" and char:IsA("Model") and char.Parent then
+                return char
+            end
+        end
+        local char = player.Character
+        if char and char.Parent then
+            return char
+        end
         return nil
+    end
+
+    local function espGetCharacterRoot(character: Model?): BasePart?
+        if not character or not character.Parent then return nil end
+        local root = character:FindFirstChild("HumanoidRootPart")
+            or character.PrimaryPart
+            or character:FindFirstChild("Torso")
+            or character:FindFirstChild("UpperTorso")
+            or character:FindFirstChild("Head")
+        if root and root:IsA("BasePart") then return root end
+        return character:FindFirstChildWhichIsA("BasePart")
+    end
+
+    local function espGetPlayerRoot(player: Player): BasePart?
+        return espGetCharacterRoot(espResolvePlayerCharacter(player))
     end
 
     local function espGetState(player: Player)
@@ -754,6 +823,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         if state.lineBeam then state.lineBeam:Destroy() state.lineBeam = nil end
         if state.lineFrom then state.lineFrom:Destroy() state.lineFrom = nil end
         if state.lineTo then state.lineTo:Destroy() state.lineTo = nil end
+        espVisibilityMod.clearVisibilityCache(state)
     end
 
     local function espClearVisualsForPlayer(player: Player)
@@ -767,7 +837,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
     end
 
-    local function espApplyForTarget(state, character: Model?, root: BasePart?, displayName: string, colorOverride: Color3?)
+    local function espApplyForTarget(state, character: Model?, root: BasePart?, displayName: string, colorOverride: Color3?, visFrameCtx)
         if not character or not character.Parent or not root or not root.Parent then
             espClearVisualsForState(state)
             return
@@ -775,28 +845,51 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         local accentColor = colorOverride or Color3.fromRGB(16, 197, 80)
         local localRoot = espGetPlayerRoot(Players.LocalPlayer)
         local distToLocal: number? = nil
-        if localRoot then distToLocal = (localRoot.Position - root.Position).Magnitude end
+        if localRoot then
+            distToLocal = (localRoot.Position - root.Position).Magnitude
+        else
+            local cam = Workspace.CurrentCamera
+            if cam then
+                distToLocal = (cam.CFrame.Position - root.Position).Magnitude
+            end
+        end
         local withinMaxDistance = (espMaxDistance <= 0) or (distToLocal ~= nil and distToLocal <= espMaxDistance)
 
-        if espCharacterEnabled and withinMaxDistance then
+        if (espCharacterEnabled or espStyle.borderVisibleEnabled) and withinMaxDistance then
+            local fillColor = espVisibilityMod.resolveColorPreset(espStyle.visibleColorName, accentColor)
+            local borderColor = espVisibilityMod.resolveColorPreset(espStyle.borderColorName, Color3.fromRGB(255, 255, 255))
+
+            -- Border pass: always visible through walls and permanent geometry.
+            -- Fill pass: visibility-gated (ignoring destructibles) when Border & Visible is enabled,
+            -- or always visible through walls when only legacy ESP Player Character is enabled.
+            local fillVisible = true
+            if espStyle.borderVisibleEnabled then
+                fillVisible = espVisibilityMod.isCharacterVisible(state, character, root, visFrameCtx)
+            end
+
             if not state.highlight or not state.highlight.Parent then
                 if state.highlight then state.highlight:Destroy() end
                 local h = Instance.new("Highlight")
                 h.Name = "SempatPanickESPHighlight"
-                h.FillColor = accentColor
-                h.FillTransparency = 0.7
-                h.OutlineColor = Color3.fromRGB(255, 255, 255)
+                h.FillColor = fillColor
+                h.FillTransparency = fillVisible and espStyle.fillTransparency or 1
+                h.OutlineColor = borderColor
                 h.OutlineTransparency = 0
                 h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 h.Parent = character
                 state.highlight = h
             end
-            state.highlight.FillColor = accentColor
+            state.highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            state.highlight.FillColor = fillColor
+            state.highlight.FillTransparency = fillVisible and espStyle.fillTransparency or 1
+            state.highlight.OutlineColor = borderColor
+            state.highlight.OutlineTransparency = 0
             state.highlight.Adornee = character
             state.highlight.Enabled = true
         elseif state.highlight then
             state.highlight:Destroy()
             state.highlight = nil
+            espVisibilityMod.clearVisibilityCache(state)
         end
 
         if (espNamesEnabled or espDistanceEnabled) and withinMaxDistance then
@@ -807,7 +900,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                 nameGui.Size = UDim2.fromOffset(220, 44)
                 nameGui.StudsOffset = Vector3.new(0, 3.5, 0)
                 nameGui.AlwaysOnTop = true
-                nameGui.MaxDistance = espMaxDistance
+                nameGui.MaxDistance = math.huge
                 local label = Instance.new("TextLabel")
                 label.Name = "Label"
                 label.BackgroundTransparency = 1
@@ -820,7 +913,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                 label.Parent = nameGui
                 state.nameGui = nameGui
             end
-            state.nameGui.MaxDistance = espMaxDistance
+            state.nameGui.MaxDistance = math.huge
             local label = state.nameGui:FindFirstChild("Label")
             if label and label:IsA("TextLabel") then
                 if espDistanceEnabled and distToLocal then
@@ -867,7 +960,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                     beam.Color = ColorSequence.new(accentColor)
                     beam.Transparency = NumberSequence.new(0.2)
                     beam.LightEmission = 1
-                    beam.Parent = Workspace.Terrain
+                    beam.Parent = Workspace.Terrain or Workspace
                     state.lineBeam = beam
                 else
                     state.lineBeam.Color = ColorSequence.new(accentColor)
@@ -889,50 +982,89 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
     end
 
-    local function espApplyForPlayer(player: Player)
-        if player == Players.LocalPlayer then return end
-        local character = player.Character
-        local root = espGetPlayerRoot(player)
-        if not character or not root then
-            espClearVisualsForPlayer(player)
-            return
-        end
-        local baseName = player.DisplayName and player.DisplayName ~= "" and player.DisplayName or player.Name
-        espApplyForTarget(espGetState(player), character, root, baseName, nil)
-    end
-
-    local function espApplyForExtraTargets()
-        if not espExtraCfg or not espExtraEnabled or not (espNamesEnabled or espDistanceEnabled or espCharacterEnabled or espLinesEnabled) then
-            espClearAllExtraTargets()
-            return
-        end
-        local ok, list = pcall(espExtraCfg.getTargets)
-        if not ok or type(list) ~= "table" then
-            espClearAllExtraTargets()
-            return
-        end
-        local activeKeys = {}
-        for _, entry in ipairs(list) do
-            if type(entry) == "table" and entry.character then
-                local character = entry.character
-                local key = entry.key or character
-                local root = entry.root
-                if not (root and root:IsA("BasePart")) then
-                    local foundRoot = character:FindFirstChild("HumanoidRootPart")
-                    root = (foundRoot and foundRoot:IsA("BasePart")) and foundRoot or nil
+    local function espApplyForAllPlayers()
+        if not (espNamesEnabled or espDistanceEnabled or espCharacterEnabled or espStyle.borderVisibleEnabled or espLinesEnabled) then
+            if next(espPlayerState) ~= nil then
+                for player in pairs(espPlayerState) do
+                    espClearVisualsForPlayer(player)
+                    espPlayerState[player] = nil
                 end
-                if root then
-                    activeKeys[key] = true
-                    local state = espExtraState[key]
-                    if not state then
-                        state = {}
-                        espExtraState[key] = state
+            end
+            if next(espExtraState) ~= nil then
+                espClearAllExtraTargets()
+            end
+            return
+        end
+
+        local visFrameCtx = nil
+        if espStyle.borderVisibleEnabled then
+            visFrameCtx = espVisibilityMod.buildFrameContext(
+                espResolvePlayerCharacter(Players.LocalPlayer),
+                espCustom.visibility
+            )
+        end
+
+        local seenCharacters = {}
+
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= Players.LocalPlayer then
+                local character = espResolvePlayerCharacter(player)
+                local root = espGetCharacterRoot(character)
+                if not character or not root then
+                    espClearVisualsForPlayer(player)
+                elseif espCustom.enemyOnly and espIsPlayerTeammate(player, character) then
+                    espClearVisualsForPlayer(player)
+                else
+                    local keep = true
+                    if espCustom.playerFilter then
+                        local okFilter, res = pcall(espCustom.playerFilter, player, character, { enemyOnly = espCustom.enemyOnly })
+                        if okFilter and res == false then
+                            keep = false
+                        end
                     end
-                    local labelName = (type(entry.name) == "string" and entry.name ~= "") and entry.name or character.Name
-                    espApplyForTarget(state, character, root, labelName, entry.color)
+                    if not keep then
+                        espClearVisualsForPlayer(player)
+                    else
+                        seenCharacters[character] = true
+                        local colorOverride = nil
+                        if espCustom.playerColor then
+                            local okCol, col = pcall(espCustom.playerColor, player, character)
+                            if okCol and typeof(col) == "Color3" then
+                                colorOverride = col
+                            end
+                        end
+                        local baseName = player.DisplayName and player.DisplayName ~= "" and player.DisplayName or player.Name
+                        espApplyForTarget(espGetState(player), character, root, baseName, colorOverride, visFrameCtx)
+                    end
                 end
             end
         end
+
+        local activeKeys = {}
+        if espExtraCfg and espExtraEnabled then
+            local ok, list = pcall(espExtraCfg.getTargets, { enemyOnly = espCustom.enemyOnly })
+            if ok and type(list) == "table" then
+                for _, entry in ipairs(list) do
+                    if type(entry) == "table" and entry.character and not seenCharacters[entry.character] and not (espCustom.enemyOnly and entry.isTeammate == true) then
+                        local character = entry.character
+                        local key = entry.key or character
+                        local root = (entry.root and entry.root:IsA("BasePart") and entry.root.Parent) and entry.root or espGetCharacterRoot(character)
+                        if root then
+                            seenCharacters[character] = true
+                            activeKeys[key] = true
+                            local state = espExtraState[key]
+                            if not state then
+                                state = {}
+                                espExtraState[key] = state
+                            end
+                            local labelName = (type(entry.name) == "string" and entry.name ~= "") and entry.name or character.Name
+                            espApplyForTarget(state, character, root, labelName, entry.color, visFrameCtx)
+                        end
+                    end
+                end
+            end
+        end
+
         for key, state in pairs(espExtraState) do
             if not activeKeys[key] then
                 espClearVisualsForState(state)
@@ -941,9 +1073,12 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
     end
 
-    local function espApplyForAllPlayers()
-        for _, p in ipairs(Players:GetPlayers()) do espApplyForPlayer(p) end
-        espApplyForExtraTargets()
+    local function espApplyForPlayer(_player: Player)
+        espApplyForAllPlayers()
+    end
+
+    local function espApplyForExtraTargets()
+        espApplyForAllPlayers()
     end
 
     local function espObjectDebugId(inst: Instance): string
@@ -956,9 +1091,12 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         return tostring(inst)
     end
 
-    local function espObjectIsPlayerCharacterDescendant(inst: Instance): boolean
-        local current = inst
+    local function espObjectIsPlayerCharacterDescendant(inst: Instance, excludedModels: { [Instance]: boolean }?): boolean
+        local current: Instance? = inst
         while current and current ~= Workspace do
+            if excludedModels and excludedModels[current] then
+                return true
+            end
             if current:IsA("Model") then
                 local plr = Players:GetPlayerFromCharacter(current)
                 if plr then
@@ -992,7 +1130,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
     end
 
-    local function espApplyForObject(inst: Instance)
+    local function espApplyForObject(inst: Instance, excludedModels: { [Instance]: boolean }?)
         if not espAllObjectsEnabled then
             espClearVisualForObject(inst)
             return
@@ -1005,7 +1143,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             espClearVisualForObject(inst)
             return
         end
-        if espObjectIsPlayerCharacterDescendant(inst) then
+        if espObjectIsPlayerCharacterDescendant(inst, excludedModels) then
             espClearVisualForObject(inst)
             return
         end
@@ -1037,7 +1175,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
 
         gui.Adornee = adornee
-        gui.MaxDistance = espMaxDistance
+        gui.MaxDistance = (espMaxDistance > 0) and espMaxDistance or math.huge
         gui.Parent = adornee
         gui.Enabled = true
 
@@ -1048,9 +1186,29 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     end
 
     local function espApplyForAllObjects()
+        local excludedModels: { [Instance]: boolean } = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then
+                excludedModels[plr.Character] = true
+            end
+            local resolved = espResolvePlayerCharacter(plr)
+            if resolved then
+                excludedModels[resolved] = true
+            end
+        end
+        if espExtraCfg then
+            local ok, list = pcall(espExtraCfg.getTargets, { enemyOnly = false })
+            if ok and type(list) == "table" then
+                for _, entry in ipairs(list) do
+                    if type(entry) == "table" and typeof(entry.character) == "Instance" then
+                        excludedModels[entry.character] = true
+                    end
+                end
+            end
+        end
         for _, inst in ipairs(Workspace:GetDescendants()) do
             if inst:IsA("BasePart") or inst:IsA("Model") then
-                espApplyForObject(inst)
+                espApplyForObject(inst, excludedModels)
             end
         end
     end
@@ -1065,7 +1223,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     end
 
     local function espAnyEnabled(): boolean
-        return espNamesEnabled or espDistanceEnabled or espCharacterEnabled or espLinesEnabled or espAllObjectsEnabled
+        return espNamesEnabled or espDistanceEnabled or espCharacterEnabled or espStyle.borderVisibleEnabled or espLinesEnabled or espAllObjectsEnabled
     end
 
     LocalPlayerTab:CreateInput(withUiFlag({
@@ -1073,18 +1231,24 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         PlaceholderText = "0 = unlimited, e.g. 10000",
         CurrentValue = tostring(espMaxDistance),
         Callback = function(value)
-            local n = tonumber(value)
+            local trimmed = type(value) == "string" and string.match(value, "^%s*(.-)%s*$") or value
+            local n = tonumber(trimmed)
             if not n then return end
             espMaxDistance = math.max(0, n)
+            if espAllObjectsEnabled then
+                local objMaxDist = (espMaxDistance > 0) and espMaxDistance or math.huge
+                for _, gui in pairs(espObjectState) do
+                    if gui then
+                        gui.MaxDistance = objMaxDist
+                    end
+                end
+            end
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
     }, "espMaxDistance"))
     local function espOnRenderStep()
         if not espAnyEnabled() then return end
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= Players.LocalPlayer then espApplyForPlayer(p) end
-        end
-        espApplyForExtraTargets()
+        espApplyForAllPlayers()
     end
 
     local function espSetRuntimeEnabled(enabled: boolean)
@@ -1128,10 +1292,18 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     end
 
     LocalPlayerTab:CreateToggle(withUiFlag({
+        Name = "ESP Enemy Only",
+        CurrentValue = espCustom.enemyOnly,
+        Callback = function(enabled)
+            espCustom.enemyOnly = enabled == true
+            if espAnyEnabled() then espApplyForAllPlayers() end
+        end
+    }, "espEnemyOnly"))
+    LocalPlayerTab:CreateToggle(withUiFlag({
         Name = "ESP Player Names",
         CurrentValue = false,
         Callback = function(enabled)
-            espNamesEnabled = enabled
+            espNamesEnabled = enabled == true
             espSetRuntimeEnabled(espAnyEnabled())
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
@@ -1140,7 +1312,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         Name = "ESP Player Distance",
         CurrentValue = false,
         Callback = function(enabled)
-            espDistanceEnabled = enabled
+            espDistanceEnabled = enabled == true
             espSetRuntimeEnabled(espAnyEnabled())
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
@@ -1149,16 +1321,74 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         Name = "ESP Player Character",
         CurrentValue = false,
         Callback = function(enabled)
-            espCharacterEnabled = enabled
+            espCharacterEnabled = enabled == true
             espSetRuntimeEnabled(espAnyEnabled())
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
     }, "espPlayerCharacter"))
     LocalPlayerTab:CreateToggle(withUiFlag({
+        Name = "ESP Player Border & Visible",
+        CurrentValue = false,
+        Callback = function(enabled)
+            espStyle.borderVisibleEnabled = enabled == true
+            if not espStyle.borderVisibleEnabled then
+                for _, state in pairs(espPlayerState) do
+                    espVisibilityMod.clearVisibilityCache(state)
+                end
+                for _, state in pairs(espExtraState) do
+                    espVisibilityMod.clearVisibilityCache(state)
+                end
+            end
+            espSetRuntimeEnabled(espAnyEnabled())
+            if espAnyEnabled() then espApplyForAllPlayers() end
+        end
+    }, "espPlayerBorderVisible"))
+    LocalPlayerTab:CreateDropdown(withUiFlag({
+        Name = "ESP Visible Color",
+        Options = espVisibilityMod.VISIBLE_COLOR_OPTIONS,
+        CurrentOption = { espStyle.visibleColorName },
+        Callback = function(value)
+            local picked = rayfieldDropdownFirst(value)
+            if type(picked) == "string" and picked ~= "" then
+                espStyle.visibleColorName = picked
+                if espAnyEnabled() then espApplyForAllPlayers() end
+            end
+        end
+    }, "espVisibleColor"))
+    LocalPlayerTab:CreateSlider(withUiFlag({
+        Name = "ESP Visible Transparency",
+        Range = { 0, 1 },
+        Increment = 0.05,
+        Suffix = "",
+        CurrentValue = espStyle.fillTransparency,
+        Callback = function(value)
+            local parsed = tonumber(value)
+            if not parsed and type(value) == "table" then
+                parsed = tonumber(value[1])
+            end
+            if parsed then
+                espStyle.fillTransparency = math.clamp(parsed, 0, 1)
+                if espAnyEnabled() then espApplyForAllPlayers() end
+            end
+        end
+    }, "espVisibleTransparency"))
+    LocalPlayerTab:CreateDropdown(withUiFlag({
+        Name = "ESP Border Color",
+        Options = espVisibilityMod.BORDER_COLOR_OPTIONS,
+        CurrentOption = { espStyle.borderColorName },
+        Callback = function(value)
+            local picked = rayfieldDropdownFirst(value)
+            if type(picked) == "string" and picked ~= "" then
+                espStyle.borderColorName = picked
+                if espAnyEnabled() then espApplyForAllPlayers() end
+            end
+        end
+    }, "espBorderColor"))
+    LocalPlayerTab:CreateToggle(withUiFlag({
         Name = "ESP Player Lines",
         CurrentValue = false,
         Callback = function(enabled)
-            espLinesEnabled = enabled
+            espLinesEnabled = enabled == true
             espSetRuntimeEnabled(espAnyEnabled())
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
