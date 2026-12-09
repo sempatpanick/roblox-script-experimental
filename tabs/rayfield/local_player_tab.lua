@@ -37,7 +37,7 @@
     antiAfk, infiniteJump, noClip, fly, freeCamera, cameraPenetrate, centerShiftLock,
     walkSpeed, jumpHeight, espMaxDistance, espEnemyOnly, espPlayerNames, espPlayerDistance,
     espPlayerCharacter, espPlayerBorderVisible, espVisibleColor, espVisibleTransparency,
-    espBorderColor, espPlayerLines, espAllObjects,
+    espBorderColor, espBotBorderColor, espPlayerLines, espAllObjects,
     playersInfoPlayer, carryPlayer, carryNearby, rejoinMessage, animationSelection,
     screenOrientation
 ]]
@@ -764,6 +764,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         borderVisibleEnabled = false,
         visibleColorName = "Default",
         borderColorName = "White",
+        botBorderColorName = "Default",
         fillTransparency = 0.7,
     }
 
@@ -837,7 +838,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
     end
 
-    local function espApplyForTarget(state, character: Model?, root: BasePart?, displayName: string, colorOverride: Color3?, visFrameCtx)
+    local function espApplyForTarget(state, character: Model?, root: BasePart?, displayName: string, colorOverride: Color3?, visFrameCtx, isExtraTarget: boolean?)
         if not character or not character.Parent or not root or not root.Parent then
             espClearVisualsForState(state)
             return
@@ -857,7 +858,15 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
 
         if (espCharacterEnabled or espStyle.borderVisibleEnabled) and withinMaxDistance then
             local fillColor = espVisibilityMod.resolveColorPreset(espStyle.visibleColorName, accentColor)
-            local borderColor = espVisibilityMod.resolveColorPreset(espStyle.borderColorName, Color3.fromRGB(255, 255, 255))
+            local borderColor
+            if isExtraTarget then
+                borderColor = espVisibilityMod.resolveColorPreset(
+                    espStyle.botBorderColorName,
+                    colorOverride or Color3.fromRGB(255, 165, 50)
+                )
+            else
+                borderColor = espVisibilityMod.resolveColorPreset(espStyle.borderColorName, accentColor)
+            end
 
             -- Border pass: always visible through walls and permanent geometry.
             -- Fill pass: visibility-gated (ignoring destructibles) when Border & Visible is enabled,
@@ -1034,7 +1043,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                             end
                         end
                         local baseName = player.DisplayName and player.DisplayName ~= "" and player.DisplayName or player.Name
-                        espApplyForTarget(espGetState(player), character, root, baseName, colorOverride, visFrameCtx)
+                        espApplyForTarget(espGetState(player), character, root, baseName, colorOverride, visFrameCtx, false)
                     end
                 end
             end
@@ -1058,7 +1067,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                                 espExtraState[key] = state
                             end
                             local labelName = (type(entry.name) == "string" and entry.name ~= "") and entry.name or character.Name
-                            espApplyForTarget(state, character, root, labelName, entry.color, visFrameCtx)
+                            espApplyForTarget(state, character, root, labelName, entry.color, visFrameCtx, true)
                         end
                     end
                 end
@@ -1373,7 +1382,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         end
     }, "espVisibleTransparency"))
     LocalPlayerTab:CreateDropdown(withUiFlag({
-        Name = "ESP Border Color",
+        Name = "ESP Player Border Color",
         Options = espVisibilityMod.BORDER_COLOR_OPTIONS,
         CurrentOption = { espStyle.borderColorName },
         Callback = function(value)
@@ -1384,6 +1393,20 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             end
         end
     }, "espBorderColor"))
+    if espExtraCfg then
+        LocalPlayerTab:CreateDropdown(withUiFlag({
+            Name = "ESP Bot Border Color",
+            Options = espVisibilityMod.BORDER_COLOR_OPTIONS,
+            CurrentOption = { espStyle.botBorderColorName },
+            Callback = function(value)
+                local picked = rayfieldDropdownFirst(value)
+                if type(picked) == "string" and picked ~= "" then
+                    espStyle.botBorderColorName = picked
+                    if espAnyEnabled() then espApplyForAllPlayers() end
+                end
+            end
+        }, "espBotBorderColor"))
+    end
     LocalPlayerTab:CreateToggle(withUiFlag({
         Name = "ESP Player Lines",
         CurrentValue = false,

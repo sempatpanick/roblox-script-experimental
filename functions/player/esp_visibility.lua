@@ -59,6 +59,7 @@ local VISIBLE_COLOR_OPTIONS = {
 }
 
 local BORDER_COLOR_OPTIONS = {
+	"Default",
 	"White",
 	"Red",
 	"Orange",
