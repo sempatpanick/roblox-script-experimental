@@ -575,6 +575,8 @@ local function createMainTab()
     local aimbotEnabled = false
     local aimbotWallCheck = true
     local aimbotBulletDrop = true
+    local aimbotMovePrediction = true
+    local aimbotPredictionScale = 1.0
     local aimbotTargetPart = "Head"
     local aimbotTargetPriority = "Crosshair"
     local aimbotFovRadius = 120
@@ -582,6 +584,7 @@ local function createMainTab()
     local aimbotFovLineWidth = 2
     local lockedTargetModel = nil
     local pendingFallbackTargetPos = nil
+    local targetVelTracker = setmetatable({}, { __mode = "k" })
     local cameraClientService = nil
     local lastCameraResolveTry = 0
     local weaponClientService = nil
@@ -818,8 +821,104 @@ local function createMainTab()
         return 800 / BALLISTICS_METERS_PER_STUD, 0.4, 100
     end
 
-    -- Exact inverse of Dropzone's Ballistics.position + WeaponClientService zeroAngle elevation
-    local function computeBallisticsAim(camPos, targetPos)
+    local function getTargetVelocity(targetModel, samplePos)
+        if not (targetModel and targetModel.Parent and typeof(samplePos) == "Vector3") then
+            return Vector3.zero
+        end
+
+        local now = os.clock()
+        local entry = targetVelTracker[targetModel]
+        if entry and (now - entry.lastEvalTime) < 0.004 then
+            return entry.resolvedVel
+        end
+
+        local evalDt = 0
+        if not entry then
+            entry = {
+                lastPos = samplePos,
+                lastPosTime = now,
+                lastEvalTime = now,
+                posVel = Vector3.zero,
+                smoothPhysVel = Vector3.zero,
+                resolvedVel = Vector3.zero,
+            }
+            targetVelTracker[targetModel] = entry
+        else
+            evalDt = now - entry.lastEvalTime
+            entry.lastEvalTime = now
+
+            local posDt = now - entry.lastPosTime
+            if evalDt > 0.25 or posDt > 0.25 then
+                entry.lastPos = samplePos
+                entry.lastPosTime = now
+                entry.posVel = Vector3.zero
+                entry.smoothPhysVel = Vector3.zero
+                evalDt = 0
+            elseif posDt >= 0.012 then
+                local rawPosVel = (samplePos - entry.lastPos) / posDt
+                if rawPosVel.Magnitude > 350 then
+                    entry.posVel = Vector3.zero
+                else
+                    local alpha = math.clamp(posDt * 18, 0.15, 0.55)
+                    entry.posVel = entry.posVel:Lerp(rawPosVel, alpha)
+                end
+                entry.lastPos = samplePos
+                entry.lastPosTime = now
+            end
+        end
+
+        local humanoid = targetModel:FindFirstChildOfClass("Humanoid")
+        local seatPart = humanoid and humanoid.SeatPart
+        local velPart = (seatPart and seatPart:IsA("BasePart") and seatPart)
+            or targetModel:FindFirstChild("HumanoidRootPart")
+            or targetModel.PrimaryPart
+            or targetModel:FindFirstChild("Torso")
+            or targetModel:FindFirstChild("UpperTorso")
+
+        local physVel = nil
+        if velPart and velPart:IsA("BasePart") then
+            local okVel, v = pcall(function()
+                return velPart.AssemblyLinearVelocity
+            end)
+            if okVel and typeof(v) == "Vector3" then
+                physVel = v
+            end
+        end
+
+        local chosenVel = Vector3.zero
+        if physVel and physVel.Magnitude >= 0.6 and physVel.Magnitude <= 350 then
+            if evalDt > 0 then
+                local physAlpha = math.clamp(evalDt * 24, 0.25, 0.65)
+                entry.smoothPhysVel = entry.smoothPhysVel:Lerp(physVel, physAlpha)
+            else
+                entry.smoothPhysVel = physVel
+            end
+            chosenVel = entry.smoothPhysVel
+        elseif entry.posVel.Magnitude >= 0.8 then
+            chosenVel = entry.posVel
+        else
+            entry.smoothPhysVel = Vector3.zero
+        end
+
+        -- Damp tiny vertical slope/stair noise on foot, and halve upward jump velocity
+        -- (gravity immediately decelerates upward jumps, while falling/parachuting keeps full Y).
+        if not seatPart and chosenVel.Magnitude > 0 then
+            local vy = chosenVel.Y
+            if math.abs(vy) < 4.5 then
+                vy = 0
+            elseif vy > 0 then
+                vy = vy * 0.5
+            end
+            chosenVel = Vector3.new(chosenVel.X, vy, chosenVel.Z)
+        end
+
+        entry.resolvedVel = chosenVel
+        return chosenVel
+    end
+
+    -- Exact inverse of Dropzone's Ballistics.position + WeaponClientService zeroAngle elevation,
+    -- with iterative moving-target lead prediction.
+    local function computeBallisticsAim(camPos, targetPos, targetModel)
         local directDiff = targetPos - camPos
         local directDist = directDiff.Magnitude
         if directDist < 0.01 then
@@ -827,7 +926,7 @@ local function createMainTab()
         end
         local directDir = directDiff / directDist
 
-        if not aimbotBulletDrop then
+        if not aimbotBulletDrop and not aimbotMovePrediction then
             return directDir, targetPos
         end
 
@@ -836,13 +935,32 @@ local function createMainTab()
             return directDir, targetPos
         end
 
+        local targetVel = Vector3.zero
+        if aimbotMovePrediction and targetModel then
+            targetVel = getTargetVelocity(targetModel, targetPos) * aimbotPredictionScale
+        end
+
+        local t = ballisticsTimeFor(v0, drag, directDist)
+        if not t then
+            return directDir, targetPos
+        end
+
         local aimPoint = targetPos
-        for _ = 1, 4 do
-            local t = ballisticsTimeFor(v0, drag, (aimPoint - camPos).Magnitude)
-            if not t then
+        for _ = 1, 6 do
+            local leadT = math.min(t, 2.5)
+            local predictedPos = targetPos + targetVel * leadT
+            local dropOffset = aimbotBulletDrop and (0.5 * BALLISTICS_GRAVITY * t * t) or 0
+            aimPoint = predictedPos + Vector3.new(0, dropOffset, 0)
+
+            local nextT = ballisticsTimeFor(v0, drag, (aimPoint - camPos).Magnitude)
+            if not nextT then
                 return directDir, targetPos
             end
-            aimPoint = targetPos + Vector3.new(0, 0.5 * BALLISTICS_GRAVITY * t * t, 0)
+            if math.abs(nextT - t) < 1e-4 then
+                t = nextT
+                break
+            end
+            t = nextT
         end
 
         local reqDiff = aimPoint - camPos
@@ -851,10 +969,13 @@ local function createMainTab()
         end
         local reqFireDir = reqDiff.Unit
 
-        local zeroStuds = zeroMeters / BALLISTICS_METERS_PER_STUD
-        local tZero = ballisticsTimeFor(v0, drag, zeroStuds)
-        local zeroAngle = (tZero and zeroStuds > 0) and math.atan2(0.5 * BALLISTICS_GRAVITY * tZero * tZero, zeroStuds) or 0
-        local camDir = ballisticsElevate(reqFireDir, -zeroAngle)
+        local camDir = reqFireDir
+        if aimbotBulletDrop then
+            local zeroStuds = zeroMeters / BALLISTICS_METERS_PER_STUD
+            local tZero = ballisticsTimeFor(v0, drag, zeroStuds)
+            local zeroAngle = (tZero and zeroStuds > 0) and math.atan2(0.5 * BALLISTICS_GRAVITY * tZero * tZero, zeroStuds) or 0
+            camDir = ballisticsElevate(reqFireDir, -zeroAngle)
+        end
 
         return camDir, camPos + camDir * directDist
     end
@@ -1211,8 +1332,8 @@ local function createMainTab()
                 local dist = (lockedPos - camPos).Magnitude
                 if dist > 1 and dist <= AIMBOT_MAX_DISTANCE then
                     local screenDist = getScreenDistanceInFov(camera, lockedPos, centerX, centerY, aimbotFovRadius)
-                    if not screenDist and aimbotBulletDrop then
-                        local _, compensatedLockedPos = computeBallisticsAim(camPos, lockedPos)
+                    if not screenDist and (aimbotBulletDrop or aimbotMovePrediction) then
+                        local _, compensatedLockedPos = computeBallisticsAim(camPos, lockedPos, lockedTargetModel)
                         screenDist = getScreenDistanceInFov(camera, compensatedLockedPos, centerX, centerY, aimbotFovRadius)
                     end
                     if screenDist and (not aimbotWallCheck or isTargetVisible(camPos, lockedPos, lockedTargetModel, localCharacter, camService)) then
@@ -1321,7 +1442,7 @@ local function createMainTab()
             return
         end
 
-        local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, targetPos)
+        local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, targetPos, targetModel)
         if not aimDir then
             return
         end
@@ -1379,6 +1500,7 @@ local function createMainTab()
     local function stopAimbotLoop()
         lockedTargetModel = nil
         pendingFallbackTargetPos = nil
+        table.clear(targetVelTracker)
         pcall(function()
             RunService:UnbindFromRenderStep(AIMBOT_PRE_STEP_NAME)
         end)
@@ -1465,6 +1587,33 @@ local function createMainTab()
         CurrentValue = aimbotBulletDrop,
         Callback = function(enabled)
             aimbotBulletDrop = enabled == true
+        end,
+    })
+
+    MainTab:CreateToggle({
+        Name = "Movement Prediction",
+        Flag = "dropzone_aimbot_move_prediction",
+        CurrentValue = aimbotMovePrediction,
+        Callback = function(enabled)
+            aimbotMovePrediction = enabled == true
+            if not aimbotMovePrediction then
+                table.clear(targetVelTracker)
+            end
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Prediction Scale",
+        Flag = "dropzone_aimbot_prediction_scale",
+        Range = { 0.1, 2 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = aimbotPredictionScale,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                aimbotPredictionScale = math.clamp(parsed, 0.1, 2)
+            end
         end,
     })
 
