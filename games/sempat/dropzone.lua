@@ -360,39 +360,103 @@ local Window = SempatLibrary:CreateWindow({
 })
 
 -- */  Local Player Tab  /* --
-local function getDropzoneEspBotTargets()
+local function resolveDropzonePlayerCharacter(player)
+    if not player then
+        return nil
+    end
+    local char = player.Character
+    if char and char.Parent then
+        return char
+    end
+    local live = Workspace:FindFirstChild("Live")
+    if live then
+        local uid = player.UserId
+        local pname = player.Name
+        for _, child in ipairs(live:GetChildren()) do
+            if child:IsA("Model") then
+                if (uid and child:GetAttribute("UserId") == uid) or child.Name == pname then
+                    return child
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function resolveLocalCharacter()
+    return resolveDropzonePlayerCharacter(LocalPlayer)
+end
+
+local function isDropzoneTeammatePlayer(player, character)
+    if not player or player == LocalPlayer then
+        return true
+    end
+    local localChar = resolveLocalCharacter()
+    if localChar and character then
+        local myTeamId = localChar:GetAttribute("TeamId")
+        local targetTeamId = character:GetAttribute("TeamId")
+        if myTeamId ~= nil and targetTeamId ~= nil then
+            return myTeamId == targetTeamId
+        end
+    end
+    if LocalPlayer and LocalPlayer.Team ~= nil and player.Team ~= nil then
+        return player.Team == LocalPlayer.Team
+    end
+    return false
+end
+
+local function dropzoneEspPlayerFilter(_player, character)
+    if not (character and character.Parent) then
+        return false
+    end
+    if character:GetAttribute("Eliminated") == true then
+        return false
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    return humanoid ~= nil and humanoid.Health > 0
+end
+
+local function getDropzoneEspBotTargets(ctx)
     local live = Workspace:FindFirstChild("Live")
     if not live then
         return {}
     end
 
-    local localChar = LocalPlayer and LocalPlayer.Character
+    local localChar = resolveLocalCharacter()
     local myTeamId = localChar and localChar:GetAttribute("TeamId")
+    local enemyOnly = type(ctx) ~= "table" or ctx.enemyOnly ~= false
     local targets = {}
 
     for _, child in ipairs(live:GetChildren()) do
         if
             child:IsA("Model")
             and child ~= localChar
+            and child:GetAttribute("UserId") ~= LocalPlayer.UserId
             and child:GetAttribute("IsBot") == true
             and child:GetAttribute("Eliminated") ~= true
             and not Players:GetPlayerFromCharacter(child)
         then
             local humanoid = child:FindFirstChildOfClass("Humanoid")
             local root = child:FindFirstChild("HumanoidRootPart")
+                or child.PrimaryPart
+                or child:FindFirstChild("Torso")
+                or child:FindFirstChild("Head")
             if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
-                local displayName = child:GetAttribute("DisplayName")
-                if type(displayName) ~= "string" or displayName == "" then
-                    displayName = child.Name
-                end
                 local isTeammate = myTeamId ~= nil and child:GetAttribute("TeamId") == myTeamId
-                table.insert(targets, {
-                    key = child,
-                    character = child,
-                    root = root,
-                    name = "[BOT] " .. displayName,
-                    color = isTeammate and Color3.fromRGB(64, 196, 255) or Color3.fromRGB(255, 165, 50),
-                })
+                if not (enemyOnly and isTeammate) then
+                    local displayName = child:GetAttribute("DisplayName")
+                    if type(displayName) ~= "string" or displayName == "" then
+                        displayName = child.Name
+                    end
+                    table.insert(targets, {
+                        key = child,
+                        character = child,
+                        root = root,
+                        name = "[BOT] " .. displayName,
+                        color = isTeammate and Color3.fromRGB(64, 196, 255) or Color3.fromRGB(255, 165, 50),
+                        isTeammate = isTeammate,
+                    })
+                end
             end
         end
     end
@@ -403,11 +467,52 @@ end
 createLocalPlayerTab(Window, mountNotify, {
     flagsPrefix = "lp",
     tabIcon = "user",
+    espResolveCharacter = resolveDropzonePlayerCharacter,
+    espEnemyOnly = {
+        defaultEnabled = true,
+        isTeammate = isDropzoneTeammatePlayer,
+    },
+    espPlayerFilter = dropzoneEspPlayerFilter,
     espExtraTargets = {
         toggleName = "ESP Include Bots",
         toggleFlagSuffix = "espIncludeBots",
         defaultEnabled = false,
         getTargets = getDropzoneEspBotTargets,
+    },
+    espVisibility = {
+        excludedFolders = {
+            "FX",
+            "Loot",
+            "Projectiles",
+            "ZoneFX",
+            "DeployFX",
+            "FarViewFX",
+            "FootstepFX",
+            "GlassShards",
+            "ArenaFX",
+            "AudioEmitters",
+            "PingFX",
+            "StreamFocus",
+        },
+        shouldPassThrough = function(hitPart)
+            if hitPart:GetAttribute("VehGlass") == true or hitPart:GetAttribute("Glass") == true or hitPart:GetAttribute("VehSoft") == true then
+                return true
+            end
+            if hitPart.Material == Enum.Material.Glass then
+                return true
+            end
+            local okTag, hasGlassTag = pcall(function()
+                return hitPart:HasTag("Glass")
+            end)
+            if okTag and hasGlassTag then
+                return true
+            end
+            local parent = hitPart.Parent
+            if parent and parent.Name == "GlassCollision" then
+                return true
+            end
+            return false
+        end,
     },
 })
 
@@ -456,6 +561,8 @@ local function createMainTab()
         "GlassShards",
         "ArenaFX",
         "AudioEmitters",
+        "PingFX",
+        "StreamFocus",
     }
 
     local CHARACTER_CAMERA_MODES = {
@@ -759,6 +866,9 @@ local function createMainTab()
         if localCharacter and targetCharacter == localCharacter then
             return true
         end
+        if LocalPlayer and targetCharacter:GetAttribute("UserId") == LocalPlayer.UserId then
+            return true
+        end
 
         if localCharacter then
             local myTeamId = localCharacter:GetAttribute("TeamId")
@@ -842,6 +952,8 @@ local function createMainTab()
                 or character:FindFirstChild("UpperTorso")
                 or character:FindFirstChild("Head")
                 or character:FindFirstChild("HumanoidRootPart")
+                or character.PrimaryPart
+                or character:FindFirstChildWhichIsA("BasePart")
             localOffset = nil
         end
 
@@ -857,7 +969,7 @@ local function createMainTab()
 
     local function findCharacterModel(inst)
         local current = inst and inst.Parent
-        for _ = 1, 6 do
+        for _ = 1, 10 do
             if not current or current == Workspace then
                 return nil
             end
@@ -951,7 +1063,7 @@ local function createMainTab()
         return false
     end
 
-    local function isTargetVisible(camPos, targetPos, targetCharacter, localCharacter)
+    local function isTargetVisible(camPos, targetPos, targetCharacter, localCharacter, camService)
         local baseIgnore = {}
         local currentCam = Workspace.CurrentCamera
         if currentCam then
@@ -982,15 +1094,24 @@ local function createMainTab()
         end
 
         -- In TPP the camera can peek around a wall while the character is still behind cover;
-        -- also verify clear line-of-sight from the character's head/eye position.
+        -- verify clear line-of-sight from the character's actual eye/head position (accounting for lean/prone).
         if localCharacter then
-            local head = localCharacter:FindFirstChild("Head")
-            if head and head:IsA("BasePart") then
-                local headPos = head.Position
-                if (headPos - camPos).Magnitude > 0.8 then
-                    if not hasClearLineOfSight(headPos, targetPos, targetCharacter, baseIgnore) then
-                        return false
-                    end
+            local eyePos = nil
+            if camService and type(camService.getEye) == "function" then
+                local okEye, pos = pcall(camService.getEye, localCharacter)
+                if okEye and typeof(pos) == "Vector3" then
+                    eyePos = pos
+                end
+            end
+            if not eyePos then
+                local head = localCharacter:FindFirstChild("Head")
+                if head and head:IsA("BasePart") then
+                    eyePos = head.Position
+                end
+            end
+            if eyePos and (eyePos - camPos).Magnitude > 0.8 then
+                if not hasClearLineOfSight(eyePos, targetPos, targetCharacter, baseIgnore) then
+                    return false
                 end
             end
         end
@@ -1027,7 +1148,7 @@ local function createMainTab()
 
         for _, player in ipairs(Players:GetPlayers()) do
             if player ~= LocalPlayer then
-                local char = player.Character
+                local char = resolveDropzonePlayerCharacter(player)
                 if char and not seen[char] then
                     seen[char] = true
                     if isValidEnemyCharacter(localCharacter, char) then
@@ -1079,7 +1200,7 @@ local function createMainTab()
         return secondary < bestSecondary
     end
 
-    local function resolveBestEnemyTarget(camera, localCharacter, camPos)
+    local function resolveBestEnemyTarget(camera, localCharacter, camPos, camService)
         local viewportSize = camera.ViewportSize
         local centerX = viewportSize.X * 0.5
         local centerY = viewportSize.Y * 0.5
@@ -1094,7 +1215,7 @@ local function createMainTab()
                         local _, compensatedLockedPos = computeBallisticsAim(camPos, lockedPos)
                         screenDist = getScreenDistanceInFov(camera, compensatedLockedPos, centerX, centerY, aimbotFovRadius)
                     end
-                    if screenDist and (not aimbotWallCheck or isTargetVisible(camPos, lockedPos, lockedTargetModel, localCharacter)) then
+                    if screenDist and (not aimbotWallCheck or isTargetVisible(camPos, lockedPos, lockedTargetModel, localCharacter, camService)) then
                         return lockedTargetModel, lockedPos
                     end
                 end
@@ -1119,7 +1240,7 @@ local function createMainTab()
                         local bucket, primary, secondary = scoreEnemyCandidate(enemyModel, screenDist, dist)
                         if
                             isBetterCandidate(bucket, primary, secondary, bestBucket, bestPrimary, bestSecondary)
-                            and (not aimbotWallCheck or isTargetVisible(camPos, targetPos, enemyModel, localCharacter))
+                            and (not aimbotWallCheck or isTargetVisible(camPos, targetPos, enemyModel, localCharacter, camService))
                         then
                             bestBucket = bucket
                             bestPrimary = primary
@@ -1187,7 +1308,7 @@ local function createMainTab()
             return
         end
 
-        local localCharacter = LocalPlayer.Character
+        local localCharacter = resolveLocalCharacter()
         local camService = resolveCameraClientService()
         if not canRunAimbotNow(localCharacter, camService) then
             lockedTargetModel = nil
@@ -1195,7 +1316,7 @@ local function createMainTab()
         end
 
         local camPos = getAimCameraRay(camService, camera)
-        local targetModel, targetPos = resolveBestEnemyTarget(camera, localCharacter, camPos)
+        local targetModel, targetPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService)
         if not (targetModel and targetPos) then
             return
         end
@@ -1394,6 +1515,371 @@ local function createMainTab()
             end
         end,
     })
+
+    local function setupRadarSection()
+        local RADAR_LAYER_NAME = "SempatDropzoneRadarLayer"
+        local COLOR_PLAYER = Color3.fromRGB(255, 50, 65)
+        local COLOR_PLAYER_KNOCKED = Color3.fromRGB(190, 55, 70)
+        local COLOR_BOT = Color3.fromRGB(205, 85, 255)
+        local COLOR_BOT_KNOCKED = Color3.fromRGB(145, 70, 185)
+        local COLOR_STROKE_NORMAL = Color3.fromRGB(0, 0, 0)
+        local COLOR_STROKE_KNOCKED = Color3.fromRGB(255, 255, 255)
+
+        local radarEnabled = false
+        local radarIncludeBots = false
+        local radarConn = nil
+        local radarLastUpdate = 0
+
+        local mapRenderCache = nil
+        local mapRenderCheckedAt = 0
+        local fallbackMapSize = 7164
+        local fallbackMapCenterX = 0
+        local fallbackMapCenterZ = 0
+        local fallbackMapLoaded = false
+
+        local minimapLayer = nil
+        local minimapDots = {}
+        local fullMapLayer = nil
+        local fullMapDots = {}
+
+        local function resolveMapRender()
+            if mapRenderCache then
+                return mapRenderCache
+            end
+            local now = os.clock()
+            if (now - mapRenderCheckedAt) < 2 then
+                return nil
+            end
+            mapRenderCheckedAt = now
+
+            local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+            local systems = relocated and relocated:FindFirstChild("Systems")
+            local gameplay = systems and systems:FindFirstChild("Gameplay")
+            local mapSystem = gameplay and gameplay:FindFirstChild("MapSystem")
+            local sysPkg = mapSystem and mapSystem:FindFirstChild("SystemPackage")
+            local modScript = sysPkg and sysPkg:FindFirstChild("MapRender")
+            if modScript and modScript:IsA("ModuleScript") then
+                local ok, mod = pcall(require, modScript)
+                if ok and type(mod) == "table" and type(mod.toUV) == "function" then
+                    mapRenderCache = mod
+                    return mod
+                end
+            end
+            return nil
+        end
+
+        local function ensureFallbackMapBounds()
+            if fallbackMapLoaded then
+                return
+            end
+            fallbackMapLoaded = true
+
+            local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+            local catalogs = relocated and relocated:FindFirstChild("Catalogs")
+            local mapDataScript = catalogs and catalogs:FindFirstChild("MapData")
+            if mapDataScript and mapDataScript:IsA("ModuleScript") then
+                local ok, data = pcall(require, mapDataScript)
+                if ok and type(data) == "table" then
+                    if tonumber(data.Size) and tonumber(data.Size) > 0 then
+                        fallbackMapSize = tonumber(data.Size)
+                    end
+                    local c = data.Center
+                    if typeof(c) == "Vector3" then
+                        fallbackMapCenterX = c.X
+                        fallbackMapCenterZ = c.Z
+                    elseif typeof(c) == "Vector2" then
+                        fallbackMapCenterX = c.X
+                        fallbackMapCenterZ = c.Y
+                    end
+                end
+            end
+        end
+
+        local function worldToMapUV(worldX, worldZ)
+            local mapRender = resolveMapRender()
+            if mapRender then
+                local ok, u, v = pcall(mapRender.toUV, worldX, worldZ)
+                if ok and type(u) == "number" and type(v) == "number" then
+                    return u, v
+                end
+            end
+            ensureFallbackMapBounds()
+            local size = fallbackMapSize > 0 and fallbackMapSize or 7164
+            return (worldX - fallbackMapCenterX) / size + 0.5, (worldZ - fallbackMapCenterZ) / size + 0.5
+        end
+
+        local function getMinimapContent()
+            local playerGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            if not playerGui then
+                return nil
+            end
+            local hud = playerGui:FindFirstChild("UI_HUD")
+            if not (hud and hud:IsA("ScreenGui") and hud.Enabled) then
+                return nil
+            end
+            local root = hud:FindFirstChild("Root") or hud
+            local minimap = root:FindFirstChild("Minimap") or hud:FindFirstChild("Minimap", true)
+            if not (minimap and minimap:IsA("GuiObject") and minimap.Visible) then
+                return nil
+            end
+            local mapFrame = minimap:FindFirstChild("Map")
+            if not (mapFrame and mapFrame:IsA("GuiObject") and mapFrame.Visible) then
+                return nil
+            end
+            local content = mapFrame:FindFirstChild("Content")
+            if content and content:IsA("GuiObject") then
+                return content
+            end
+            return nil
+        end
+
+        local function getFullMapContent()
+            local playerGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            if not playerGui then
+                return nil
+            end
+            local mapGui = playerGui:FindFirstChild("UI_Map")
+            if not (mapGui and mapGui:IsA("ScreenGui") and mapGui.Enabled) then
+                return nil
+            end
+            local root = mapGui:FindFirstChild("Root") or mapGui
+            local mapFrame = root:FindFirstChild("MapFrame") or mapGui:FindFirstChild("MapFrame", true)
+            local viewport = mapFrame and mapFrame:FindFirstChild("Viewport")
+            local content = viewport and viewport:FindFirstChild("Content")
+            if content and content:IsA("GuiObject") then
+                return content
+            end
+            return nil
+        end
+
+        local function ensureRadarLayer(content, cachedLayer, dotPool)
+            if cachedLayer and cachedLayer.Parent == content then
+                return cachedLayer
+            end
+            if cachedLayer then
+                pcall(function()
+                    cachedLayer:Destroy()
+                end)
+            end
+            table.clear(dotPool)
+
+            local existing = content:FindFirstChild(RADAR_LAYER_NAME)
+            if existing then
+                pcall(function()
+                    existing:Destroy()
+                end)
+            end
+
+            local layer = Instance.new("Frame")
+            layer.Name = RADAR_LAYER_NAME
+            layer.BackgroundTransparency = 1
+            layer.BorderSizePixel = 0
+            layer.ClipsDescendants = false
+            layer.Active = false
+            layer.Size = UDim2.fromScale(1, 1)
+            layer.Position = UDim2.fromScale(0, 0)
+            layer.ZIndex = 12
+            layer.Parent = content
+            return layer
+        end
+
+        local function getOrCreateDot(layer, dotPool, index, dotSize)
+            local entry = dotPool[index]
+            if entry and entry.frame and entry.frame.Parent == layer then
+                return entry
+            end
+
+            local dot = Instance.new("Frame")
+            dot.Name = "EnemyDot" .. tostring(index)
+            dot.AnchorPoint = Vector2.new(0.5, 0.5)
+            dot.Size = UDim2.fromOffset(dotSize, dotSize)
+            dot.BorderSizePixel = 0
+            dot.Active = false
+            dot.ZIndex = 12
+            dot.Visible = false
+            dot.Parent = layer
+
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = UDim.new(1, 0)
+            corner.Parent = dot
+
+            local stroke = Instance.new("UIStroke")
+            stroke.Thickness = 1.5
+            stroke.Transparency = 0.15
+            stroke.Color = COLOR_STROKE_NORMAL
+            stroke.Parent = dot
+
+            entry = {
+                frame = dot,
+                stroke = stroke,
+            }
+            dotPool[index] = entry
+            return entry
+        end
+
+        local function renderDotsOnLayer(layer, dotPool, targets, dotSize)
+            local count = #targets
+            for i = 1, count do
+                local t = targets[i]
+                local entry = getOrCreateDot(layer, dotPool, i, dotSize)
+                local frame = entry.frame
+                frame.Position = UDim2.fromScale(t.u, t.v)
+                if t.isBot then
+                    frame.BackgroundColor3 = t.knocked and COLOR_BOT_KNOCKED or COLOR_BOT
+                else
+                    frame.BackgroundColor3 = t.knocked and COLOR_PLAYER_KNOCKED or COLOR_PLAYER
+                end
+                entry.stroke.Color = t.knocked and COLOR_STROKE_KNOCKED or COLOR_STROKE_NORMAL
+                frame.Visible = true
+            end
+            for i = count + 1, #dotPool do
+                local entry = dotPool[i]
+                if entry and entry.frame then
+                    entry.frame.Visible = false
+                end
+            end
+        end
+
+        local function hideDotPool(dotPool)
+            for i = 1, #dotPool do
+                local entry = dotPool[i]
+                if entry and entry.frame then
+                    entry.frame.Visible = false
+                end
+            end
+        end
+
+        local function clearRadarLayers()
+            if minimapLayer then
+                pcall(function()
+                    minimapLayer:Destroy()
+                end)
+                minimapLayer = nil
+            end
+            table.clear(minimapDots)
+            if fullMapLayer then
+                pcall(function()
+                    fullMapLayer:Destroy()
+                end)
+                fullMapLayer = nil
+            end
+            table.clear(fullMapDots)
+        end
+
+        local function updateRadar()
+            if not radarEnabled then
+                return
+            end
+            local now = os.clock()
+            if (now - radarLastUpdate) < 0.033 then
+                return
+            end
+            radarLastUpdate = now
+
+            local miniContent = getMinimapContent()
+            local fullContent = getFullMapContent()
+            if not miniContent and not fullContent then
+                hideDotPool(minimapDots)
+                hideDotPool(fullMapDots)
+                return
+            end
+
+            local localCharacter = resolveLocalCharacter()
+            local targets = {}
+
+            for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter)) do
+                local isBot = (enemyModel:GetAttribute("IsBot") == true)
+                    and (Players:GetPlayerFromCharacter(enemyModel) == nil)
+                if radarIncludeBots or not isBot then
+                    local root = enemyModel:FindFirstChild("HumanoidRootPart")
+                        or enemyModel.PrimaryPart
+                        or enemyModel:FindFirstChild("Torso")
+                        or enemyModel:FindFirstChild("Head")
+                    if root and root:IsA("BasePart") then
+                        local pos = root.Position
+                        local u, v = worldToMapUV(pos.X, pos.Z)
+                        if u == u and v == v and u >= -0.25 and u <= 1.25 and v >= -0.25 and v <= 1.25 then
+                            table.insert(targets, {
+                                u = u,
+                                v = v,
+                                isBot = isBot,
+                                knocked = enemyModel:GetAttribute("Knocked") == true,
+                            })
+                        end
+                    end
+                end
+            end
+
+            if miniContent then
+                minimapLayer = ensureRadarLayer(miniContent, minimapLayer, minimapDots)
+                renderDotsOnLayer(minimapLayer, minimapDots, targets, 9)
+            else
+                hideDotPool(minimapDots)
+            end
+
+            if fullContent then
+                fullMapLayer = ensureRadarLayer(fullContent, fullMapLayer, fullMapDots)
+                renderDotsOnLayer(fullMapLayer, fullMapDots, targets, 11)
+            else
+                hideDotPool(fullMapDots)
+            end
+        end
+
+        local function stopRadarLoop()
+            if radarConn then
+                radarConn:Disconnect()
+                radarConn = nil
+            end
+            clearRadarLayers()
+        end
+
+        local function startRadarLoop()
+            stopRadarLoop()
+            radarLastUpdate = 0
+            radarConn = RunService.Heartbeat:Connect(function()
+                pcall(updateRadar)
+            end)
+            pcall(updateRadar)
+        end
+
+        MainTab:CreateSection("Radar")
+
+        MainTab:CreateToggle({
+            Name = "Minimap & Map Radar",
+            Flag = "dropzone_radar_enabled",
+            CurrentValue = false,
+            Callback = function(enabled)
+                radarEnabled = enabled == true
+                if radarEnabled then
+                    startRadarLoop()
+                    mountNotify({
+                        Title = "Radar",
+                        Content = "Enemy positions shown on Minimap & Full Map (Red = Player, Purple = Bot)",
+                    })
+                else
+                    stopRadarLoop()
+                    mountNotify({
+                        Title = "Radar",
+                        Content = "Radar disabled",
+                    })
+                end
+            end,
+        })
+
+        MainTab:CreateToggle({
+            Name = "Radar Include Bots",
+            Flag = "dropzone_radar_include_bots",
+            CurrentValue = false,
+            Callback = function(enabled)
+                radarIncludeBots = enabled == true
+                if radarEnabled then
+                    radarLastUpdate = 0
+                    pcall(updateRadar)
+                end
+            end,
+        })
+    end
+    setupRadarSection()
 end
 createMainTab()
 

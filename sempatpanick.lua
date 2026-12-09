@@ -24,6 +24,15 @@ local games = {
 	[97410220632721] = baseURL .. "/games/sempat/dropzone.lua",
 	[116409709288055] = baseURL .. "/games/sempat/dropzone.lua",
 	[120106997279538] = baseURL .. "/games/sempat/dropzone.lua",
+	[126053292546368] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[126641990194443] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[108525579874146] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[95981873281930] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[83618065917332] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[85553143680843] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[91808132832703] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[131088854031226] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
+	[101518233812412] = baseURL .. "/games/sempat/bedfights_fearless_contract.lua",
 }
 
 local excludedGameIds = {

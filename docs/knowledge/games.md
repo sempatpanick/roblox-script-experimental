@@ -27,6 +27,15 @@ Source of truth is the `games` table in `sempatpanick.lua` / `sempatpanick_local
 | 97410220632721 | `dropzone.lua` | sempat |
 | 116409709288055 | `dropzone.lua` | sempat |
 | 120106997279538 | `dropzone.lua` | sempat |
+| 126053292546368 | `bedfights_fearless_contract.lua` | sempat |
+| 126641990194443 | `bedfights_fearless_contract.lua` | sempat |
+| 108525579874146 | `bedfights_fearless_contract.lua` | sempat |
+| 95981873281930 | `bedfights_fearless_contract.lua` | sempat |
+| 83618065917332 | `bedfights_fearless_contract.lua` | sempat |
+| 85553143680843 | `bedfights_fearless_contract.lua` | sempat |
+| 91808132832703 | `bedfights_fearless_contract.lua` | sempat |
+| 131088854031226 | `bedfights_fearless_contract.lua` | sempat |
+| 101518233812412 | `bedfights_fearless_contract.lua` | sempat |
 
 Unlisted PlaceIds load Others after the UI picker (`games/rayfield/others.lua`, `games/windui/others.lua`, `games/sempat/others.lua`).
 
