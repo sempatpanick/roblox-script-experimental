@@ -8,6 +8,7 @@
 local SempatLibrary = {
 	Version = "1.1.0",
 	Flags = {},
+	_notificationsEnabled = true,
 }
 
 local function getService(name)
@@ -1562,6 +1563,7 @@ local function ensureOverlayGuis(parent)
 			ResetOnSpawn = false,
 			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 			DisplayOrder = 10000,
+			Enabled = SempatLibrary._notificationsEnabled ~= false,
 			Parent = parent,
 		})
 		protect(NotificationGui)
@@ -1578,7 +1580,22 @@ local function ensureOverlayGuis(parent)
 	end
 end
 
+function SempatLibrary:SetNotificationsEnabled(enabled)
+	self._notificationsEnabled = enabled ~= false
+	if NotificationGui then
+		NotificationGui.Enabled = self._notificationsEnabled
+	end
+	return self._notificationsEnabled
+end
+
+function SempatLibrary:AreNotificationsEnabled()
+	return self._notificationsEnabled ~= false
+end
+
 function SempatLibrary:Notify(opts)
+	if self._notificationsEnabled == false then
+		return nil
+	end
 	opts = opts or {}
 	ensureOverlayGuis(getGuiParent())
 
@@ -4081,6 +4098,22 @@ local function createUiSettingsPage(pagesContainer, config)
 	end
 
 	local windowSection = createSection(scroll, "Window", scroll)
+	local showOnStartupToggle = windowSection:CreateToggle({
+		Name = "Show on Startup",
+		Content = "Show the menu automatically when the script runs",
+		CurrentValue = config.getShowOnStartup(),
+		Callback = function(value)
+			config.setShowOnStartup(value)
+		end,
+	})
+	local showNotificationsToggle = windowSection:CreateToggle({
+		Name = "Show Notifications",
+		Content = "Show popup notifications from the hub and scripts",
+		CurrentValue = config.getShowNotifications(),
+		Callback = function(value)
+			config.setShowNotifications(value)
+		end,
+	})
 	local rememberPositionToggle = windowSection:CreateToggle({
 		Name = "Remember Position",
 		Content = "Save menu position between sessions",
@@ -4112,6 +4145,8 @@ local function createUiSettingsPage(pagesContainer, config)
 		if mobileFabToggle then
 			mobileFabToggle:Set(config.getShowMobileFab())
 		end
+		showOnStartupToggle:Set(config.getShowOnStartup())
+		showNotificationsToggle:Set(config.getShowNotifications())
 		rememberPositionToggle:Set(config.getRememberPosition())
 	end
 
@@ -4805,6 +4840,8 @@ local function createWindowUiPersistence(w)
 				windowHeight = w.root.Size.Y.Offset,
 				contentTitleSize = w.getContentTitleSize(),
 				rememberPosition = w.getRememberPosition(),
+				showOnStartup = w.getShowOnStartup(),
+				showNotifications = w.getShowNotifications(),
 				showMobileFab = w.getShowMobileFab(),
 			}
 			if w.getRememberPosition() then
@@ -4874,6 +4911,12 @@ local function createWindowUiPersistence(w)
 		if decoded.rememberPosition == true then
 			w.setRememberPosition(true)
 			w.applySavedWindowPosition(decoded.position)
+		end
+		if type(decoded.showOnStartup) == "boolean" then
+			w.setShowOnStartup(decoded.showOnStartup)
+		end
+		if type(decoded.showNotifications) == "boolean" then
+			w.setShowNotifications(decoded.showNotifications)
 		end
 		if type(decoded.showMobileFab) == "boolean" then
 			w.setShowMobileFab(decoded.showMobileFab)
@@ -5126,6 +5169,7 @@ function SempatLibrary:CreateWindow(settings)
 		BackgroundColor3 = THEME.window,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
+		Visible = false,
 		Parent = screenGui,
 	})
 	corner(root, CORNER)
@@ -5227,6 +5271,11 @@ function SempatLibrary:CreateWindow(settings)
 	local windowScale = defaultWindowScale
 	local defaultRememberPosition = false
 	local rememberPosition = defaultRememberPosition
+	local defaultShowOnStartup = settings.ShowOnStartup ~= false
+	local showOnStartup = defaultShowOnStartup
+	local defaultShowNotifications = settings.ShowNotifications ~= false
+	local showNotifications = defaultShowNotifications
+	SempatLibrary:SetNotificationsEnabled(showNotifications)
 	local defaultShowMobileFab = true
 	local showMobileFab = defaultShowMobileFab
 	local initialFabPosition = nil
@@ -5348,6 +5397,19 @@ function SempatLibrary:CreateWindow(settings)
 		setRememberPosition = function(value)
 			rememberPosition = value
 		end,
+		getShowOnStartup = function()
+			return showOnStartup
+		end,
+		setShowOnStartup = function(value)
+			showOnStartup = value == true
+		end,
+		getShowNotifications = function()
+			return showNotifications
+		end,
+		setShowNotifications = function(value)
+			showNotifications = value == true
+			SempatLibrary:SetNotificationsEnabled(showNotifications)
+		end,
 		getShowMobileFab = function()
 			return showMobileFab
 		end,
@@ -5399,7 +5461,7 @@ function SempatLibrary:CreateWindow(settings)
 			persistUiSettings()
 		end,
 	})
-	mobileFab.Visible = false
+	setWindowVisible(showOnStartup)
 
 	local mobileFabStroke = mobileFab:FindFirstChildOfClass("UIStroke")
 	if mobileFabStroke then
@@ -5484,6 +5546,9 @@ function SempatLibrary:CreateWindow(settings)
 		applyWindowScale(windowScale)
 		applyContentTitleSize(defaultContentTitleSize)
 		rememberPosition = defaultRememberPosition
+		showOnStartup = defaultShowOnStartup
+		showNotifications = defaultShowNotifications
+		SempatLibrary:SetNotificationsEnabled(showNotifications)
 		showMobileFab = defaultShowMobileFab
 		root.Position = CENTER_WINDOW_POSITION
 		if mobileFab and mobileFab.SetFabPosition then
@@ -5573,6 +5638,21 @@ function SempatLibrary:CreateWindow(settings)
 		end,
 		setRememberPosition = function(value)
 			rememberPosition = value == true
+			persistUiSettings()
+		end,
+		getShowOnStartup = function()
+			return showOnStartup
+		end,
+		setShowOnStartup = function(value)
+			showOnStartup = value == true
+			persistUiSettings()
+		end,
+		getShowNotifications = function()
+			return showNotifications
+		end,
+		setShowNotifications = function(value)
+			showNotifications = value == true
+			SempatLibrary:SetNotificationsEnabled(showNotifications)
 			persistUiSettings()
 		end,
 		getShowMobileFab = function()
