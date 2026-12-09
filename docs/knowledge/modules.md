@@ -33,6 +33,7 @@ WindUI counterparts in `tabs/windui/` only wrap these.
 
 | Path | Role |
 | --- | --- |
+| `player/aim_humanizer.lua` | Natural aim smoothing, turn cap, deadzone, switch delay, sway |
 | `player/character.lua` | Local character, root, walk speed, name lists |
 | `player/esp_visibility.lua` | ESP camera LOS visibility and destructible obstacle filter |
 | `player/inspect.lua` | Player inspection helpers |

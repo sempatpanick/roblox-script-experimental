@@ -111,6 +111,56 @@ if not createLocalPlayerTab then
     end
 end
 
+-- */  Aim Humanizer (module)  /* --
+local aimHumanizerMod
+do
+    local loadFn = shared.__sempatpanick_load_function_module
+    if type(loadFn) == "function" then
+        local okMod, mod = pcall(loadFn, "player/aim_humanizer")
+        if okMod and type(mod) == "table" and type(mod.new) == "function" then
+            aimHumanizerMod = mod
+        end
+    end
+    if not aimHumanizerMod then
+        local okReq, mod = pcall(function()
+            return require("../../functions/player/aim_humanizer")
+        end)
+        if okReq and type(mod) == "table" and type(mod.new) == "function" then
+            aimHumanizerMod = mod
+        end
+    end
+    if not aimHumanizerMod then
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/player/aim_humanizer.lua")
+        end)
+        if okHttp and type(source) == "string" and #source > 16 then
+            source = stripSourceBom(source)
+            local chunk = (loadstring or load)(source, "functions/player/aim_humanizer")
+            if type(chunk) == "function" then
+                local okRun, mod = pcall(chunk)
+                if okRun and type(mod) == "table" and type(mod.new) == "function" then
+                    aimHumanizerMod = mod
+                end
+            end
+        end
+    end
+    if not aimHumanizerMod then
+        aimHumanizerMod = {
+            new = function()
+                local stub = { config = { smoothness = 0, maxTurnSpeed = 360, switchDelayMs = 0, microSway = 0, deadzoneDeg = 0 } }
+                function stub:reset() end
+                function stub:notifyTargetLost() end
+                function stub:canAcquireNewTarget() return true end
+                function stub:notifyTargetActive() end
+                function stub:applyMicroSway(_camPos, pos) return pos end
+                function stub:steerDirection(_cur, dst) return dst end
+                function stub:resolveNearestZonePos(char, getPos) return getPos(char, "Head"), "Head", 0 end
+                return stub
+            end,
+        }
+    end
+end
+
 -- */  Objects Tab (module)  /* --
 local OBJECTS_TAB_REPO = baseURL .. "/tabs/rayfield/objects_tab.lua"
 local function loadCreateObjectsTab(repoUrl)
@@ -532,6 +582,7 @@ local function createMainTab()
     }
 
     local AIMBOT_TARGET_OPTIONS = {
+        "Nearest",
         "Head",
         "Neck",
         "Body",
@@ -588,6 +639,7 @@ local function createMainTab()
 
     local lockedTargetModel = nil
     local pendingFallbackTargetPos = nil
+    local aimHumanizer = aimHumanizerMod.new()
     local fovGui = nil
     local fovFrame = nil
     local fovStroke = nil
@@ -1285,30 +1337,65 @@ local function createMainTab()
         local viewportSize = camera.ViewportSize
         local centerX = viewportSize.X * 0.5
         local centerY = viewportSize.Y * 0.5
+        local isNearestMode = string.lower(tostring(aimbotTargetPart or "head")) == "nearest"
+
+        local function rawScreenDist(pos)
+            return getScreenDistanceInFov(camera, pos, centerX, centerY, math.huge)
+        end
 
         if lockedTargetModel and isValidEnemyCharacter(localCharacter, lockedTargetModel, serverNow, spectateTarget) then
-            local lockedPos = getTargetPartPosition(lockedTargetModel, aimbotTargetPart)
+            local lockedPos = nil
+            local alreadyCheckedVis = false
+            if isNearestMode then
+                local visFn = aimbotWallCheck and function(pos)
+                    return isTargetVisible(camPos, pos, lockedTargetModel, localCharacter)
+                end or nil
+                lockedPos = aimHumanizer:resolveNearestZonePos(lockedTargetModel, getTargetPartPosition, rawScreenDist, true, visFn)
+                alreadyCheckedVis = aimbotWallCheck
+            else
+                lockedPos = getTargetPartPosition(lockedTargetModel, aimbotTargetPart)
+            end
             if lockedPos then
                 local dist = (lockedPos - camPos).Magnitude
                 if dist > 0.8 and dist <= AIMBOT_MAX_DISTANCE then
                     local screenDist = getScreenDistanceInFov(camera, lockedPos, centerX, centerY, aimbotFovRadius)
-                    if screenDist and (not aimbotWallCheck or isTargetVisible(camPos, lockedPos, lockedTargetModel, localCharacter)) then
+                    if screenDist and (alreadyCheckedVis or not aimbotWallCheck or isTargetVisible(camPos, lockedPos, lockedTargetModel, localCharacter)) then
+                        aimHumanizer:notifyTargetActive(lockedTargetModel)
                         return lockedTargetModel, lockedPos
                     end
                 end
             end
         end
 
-        lockedTargetModel = nil
+        if lockedTargetModel ~= nil then
+            lockedTargetModel = nil
+            aimHumanizer:notifyTargetLost()
+        end
+
+        if not aimHumanizer:canAcquireNewTarget() then
+            return nil, nil
+        end
 
         local bestModel = nil
         local bestPos = nil
+        local bestZone = nil
         local bestBucket = math.huge
         local bestPrimary = math.huge
         local bestSecondary = math.huge
 
         for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter, serverNow, spectateTarget)) do
-            local targetPos = getTargetPartPosition(enemyModel, aimbotTargetPart)
+            local targetPos = nil
+            local pickedZone = nil
+            local alreadyCheckedVis = false
+            if isNearestMode then
+                local visFn = aimbotWallCheck and function(pos)
+                    return isTargetVisible(camPos, pos, enemyModel, localCharacter)
+                end or nil
+                targetPos, pickedZone = aimHumanizer:resolveNearestZonePos(enemyModel, getTargetPartPosition, rawScreenDist, false, visFn)
+                alreadyCheckedVis = aimbotWallCheck
+            else
+                targetPos = getTargetPartPosition(enemyModel, aimbotTargetPart)
+            end
             if targetPos then
                 local dist = (targetPos - camPos).Magnitude
                 if dist > 0.8 and dist <= AIMBOT_MAX_DISTANCE then
@@ -1317,13 +1404,14 @@ local function createMainTab()
                         local bucket, primary, secondary = scoreEnemyCandidate(enemyModel, screenDist, dist)
                         if
                             isBetterCandidate(bucket, primary, secondary, bestBucket, bestPrimary, bestSecondary)
-                            and (not aimbotWallCheck or isTargetVisible(camPos, targetPos, enemyModel, localCharacter))
+                            and (alreadyCheckedVis or not aimbotWallCheck or isTargetVisible(camPos, targetPos, enemyModel, localCharacter))
                         then
                             bestBucket = bucket
                             bestPrimary = primary
                             bestSecondary = secondary
                             bestModel = enemyModel
                             bestPos = targetPos
+                            bestZone = pickedZone
                         end
                     end
                 end
@@ -1331,6 +1419,10 @@ local function createMainTab()
         end
 
         lockedTargetModel = bestModel
+        if bestModel then
+            aimHumanizer.lockedZone = bestZone
+            aimHumanizer:notifyTargetActive(bestModel)
+        end
         return bestModel, bestPos
     end
 
@@ -1393,6 +1485,7 @@ local function createMainTab()
         local camera = Workspace.CurrentCamera
         if not camera then
             lockedTargetModel = nil
+            aimHumanizer:reset(true)
             return
         end
 
@@ -1402,6 +1495,7 @@ local function createMainTab()
         end)
         if not canRunAimbotNow(localCharacter, spectateCtrl) then
             lockedTargetModel = nil
+            aimHumanizer:reset(true)
             return
         end
 
@@ -1426,13 +1520,19 @@ local function createMainTab()
             return
         end
 
-        local directDiff = targetPos - camPos
+        local swayedTargetPos = aimHumanizer:applyMicroSway(camPos, targetPos)
+        local directDiff = swayedTargetPos - camPos
         if directDiff.Magnitude < 0.01 then
             return
         end
 
         local desiredDir = computeRecoilCompensatedDir(directDiff.Unit)
-        local desiredPitch, desiredYaw = CFrame.lookAt(Vector3.zero, desiredDir):ToOrientation()
+        local steeredDir = aimHumanizer:steerDirection(aimCF.LookVector, desiredDir)
+        if not steeredDir then
+            return
+        end
+
+        local desiredPitch, desiredYaw = CFrame.lookAt(Vector3.zero, steeredDir):ToOrientation()
 
         -- Preserve Camera.lua's visual recoil offset (u17, u18) so Camera.aimCFrame()
         -- recovers (desiredPitch, desiredYaw) with zero error on FCWeapon's render step.
@@ -1448,7 +1548,7 @@ local function createMainTab()
         camera.CFrame = CFrame.new(camCF.Position) * CFrame.fromOrientation(appliedPitch, appliedYaw, 0)
 
         if not camCtrl then
-            pendingFallbackTargetPos = camPos + desiredDir * directDiff.Magnitude
+            pendingFallbackTargetPos = camPos + steeredDir * directDiff.Magnitude
         end
     end
 
@@ -1472,6 +1572,7 @@ local function createMainTab()
     local function stopAimbotLoop()
         lockedTargetModel = nil
         pendingFallbackTargetPos = nil
+        aimHumanizer:reset(true)
         pcall(function()
             RunService:UnbindFromRenderStep(AIMBOT_PRE_STEP_NAME)
         end)
@@ -1575,6 +1676,81 @@ local function createMainTab()
         CurrentValue = aimbotRecoilComp,
         Callback = function(enabled)
             aimbotRecoilComp = enabled == true
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Aim Smoothness",
+        Flag = "bedfights_aimbot_smoothness",
+        Range = { 0, 10 },
+        Increment = 0.5,
+        Suffix = "",
+        CurrentValue = aimHumanizer.config.smoothness,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                aimHumanizer.config.smoothness = math.clamp(parsed, 0, 10)
+            end
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Max Turn Speed",
+        Flag = "bedfights_aimbot_max_turn_speed",
+        Range = { 60, 1000 },
+        Increment = 20,
+        Suffix = "°/s",
+        CurrentValue = aimHumanizer.config.maxTurnSpeed,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                aimHumanizer.config.maxTurnSpeed = math.clamp(parsed, 60, 1000)
+            end
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Target Switch Delay",
+        Flag = "bedfights_aimbot_switch_delay",
+        Range = { 0, 500 },
+        Increment = 10,
+        Suffix = "ms",
+        CurrentValue = aimHumanizer.config.switchDelayMs,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                aimHumanizer.config.switchDelayMs = math.clamp(parsed, 0, 500)
+            end
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Aim Micro-Sway",
+        Flag = "bedfights_aimbot_micro_sway",
+        Range = { 0, 1 },
+        Increment = 0.05,
+        Suffix = "",
+        CurrentValue = aimHumanizer.config.microSway,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                aimHumanizer.config.microSway = math.clamp(parsed, 0, 1)
+            end
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Aim Deadzone",
+        Flag = "bedfights_aimbot_deadzone",
+        Range = { 0, 2 },
+        Increment = 0.05,
+        Suffix = "°",
+        CurrentValue = aimHumanizer.config.deadzoneDeg,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                aimHumanizer.config.deadzoneDeg = math.clamp(parsed, 0, 2)
+            end
         end,
     })
 
