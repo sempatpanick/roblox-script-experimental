@@ -1619,7 +1619,7 @@ local function createMainTab()
 
     MainTab:CreateSection("Aimbot")
 
-    MainTab:CreateToggle({
+    local aimbotToggle = MainTab:CreateToggle({
         Name = "Aimbot",
         Flag = "dropzone_aimbot_enabled",
         CurrentValue = false,
@@ -1638,6 +1638,19 @@ local function createMainTab()
                     Title = "Aimbot",
                     Content = "Disabled",
                 })
+            end
+        end,
+    })
+
+    MainTab:CreateKeybind({
+        Name = "Aimbot Hotkey",
+        Content = "Toggle Aimbot on/off (click to change, Backspace to clear)",
+        Flag = "dropzone_aimbot_hotkey",
+        CurrentKeybind = "T",
+        IgnoreGameProcessed = true,
+        Callback = function()
+            if aimbotToggle and type(aimbotToggle.Set) == "function" then
+                aimbotToggle:Set(not aimbotEnabled)
             end
         end,
     })
@@ -2208,6 +2221,155 @@ local function createMainTab()
     setupRadarSection()
 end
 createMainTab()
+
+-- */  Sound Tab  /* --
+local function createSoundTab()
+    local SoundTab = Window:CreateTab("Sound", "volume-2")
+    local SoundService = game:GetService("SoundService")
+    local elevationStrength = 65
+    local watchedSounds = {}
+    local addedConnection
+    local removingConnection
+
+    local function footstepRoot(sound)
+        local root = sound.Parent
+        local character = root and root.Parent
+        local live = Workspace:FindFirstChild("Live")
+        if root and root.Name == "HumanoidRootPart" and root:IsA("BasePart")
+            and character and character:IsA("Model") and live and character.Parent == live then
+            return root
+        end
+        return nil
+    end
+
+    local function updateFootstep(sound, state)
+        local root = footstepRoot(sound)
+        local group = sound.SoundGroup
+        local master = SoundService:FindFirstChild("Master")
+        local effects = master and master:FindFirstChild("Effects")
+        local isEnemyStep = root and effects and group and group == effects:FindFirstChild("Footsteps")
+        if not isEnemyStep then
+            if state.equalizer then
+                state.equalizer.Enabled = false
+            end
+            return
+        end
+
+        local _, listener = SoundService:GetListener()
+        local camera = Workspace.CurrentCamera
+        local listenerPosition = typeof(listener) == "Instance" and listener:IsA("BasePart") and listener.Position
+            or (camera and camera.CFrame.Position)
+        if not listenerPosition then
+            if state.equalizer then
+                state.equalizer.Enabled = false
+            end
+            return
+        end
+
+        local offset = root.Position - listenerPosition
+        local distance = offset.Magnitude
+        local rollOffSpan = math.max(sound.RollOffMaxDistance - sound.RollOffMinDistance, 1)
+        local distanceBlend = math.clamp((distance - sound.RollOffMinDistance) / rollOffSpan, 0, 1)
+
+        -- The listener can sit at head height while the emitter sits at the character root.
+        local height = math.abs(offset.Y)
+        local floorBlend = math.clamp((height - 3) / 5, 0, 1)
+        local angleBlend = math.clamp(height / math.max(distance * 0.35, 1), 0, 1)
+        local elevation = floorBlend * angleBlend * elevationStrength / 100
+        local below = offset.Y < 0
+
+        local equalizer = state.equalizer
+        if not equalizer then
+            equalizer = Instance.new("EqualizerSoundEffect")
+            equalizer.Name = "SempatDropzoneFootstepEQ"
+            state.equalizer = equalizer
+        end
+        equalizer.LowGain = below and 0 or -2 * elevation
+        equalizer.MidGain = -distanceBlend - (below and elevation or 0)
+        equalizer.HighGain = -3 * distanceBlend - (below and 6 * elevation or 0)
+        equalizer.Enabled = true
+        if not equalizer.Parent then
+            equalizer.Parent = sound
+        end
+    end
+
+    local function watchFootstep(instance)
+        if not addedConnection or (instance.Name ~= "FootstepL" and instance.Name ~= "FootstepR")
+            or not instance:IsA("Sound") or watchedSounds[instance] or not footstepRoot(instance) then
+            return
+        end
+
+        local state = {}
+        watchedSounds[instance] = state
+        state.played = instance.Played:Connect(function()
+            if watchedSounds[instance] == state then
+                updateFootstep(instance, state)
+            end
+        end)
+        if instance.Playing then
+            updateFootstep(instance, state)
+        end
+    end
+
+    local function unwatchFootstep(instance)
+        local state = watchedSounds[instance]
+        if state then
+            watchedSounds[instance] = nil
+            state.played:Disconnect()
+            if state.equalizer then
+                state.equalizer:Destroy()
+            end
+        end
+    end
+
+    local function setEnhancedAudio(enabled)
+        if enabled and not addedConnection then
+            addedConnection = Workspace.DescendantAdded:Connect(watchFootstep)
+            removingConnection = Workspace.DescendantRemoving:Connect(unwatchFootstep)
+            local live = Workspace:FindFirstChild("Live")
+            if live then
+                for _, instance in ipairs(live:GetDescendants()) do
+                    watchFootstep(instance)
+                end
+            end
+        elseif not enabled and addedConnection then
+            addedConnection:Disconnect()
+            removingConnection:Disconnect()
+            addedConnection = nil
+            removingConnection = nil
+            for instance in pairs(watchedSounds) do
+                unwatchFootstep(instance)
+            end
+        end
+    end
+
+    SoundTab:CreateToggle({
+        Name = "Enhanced Enemy Footsteps",
+        Content = "Softens distant footsteps while keeping their 3D direction.",
+        Flag = "dropzone_enhanced_footsteps",
+        CurrentValue = false,
+        Callback = setEnhancedAudio,
+    })
+    SoundTab:CreateSlider({
+        Name = "Elevation Cue Strength",
+        Content = "Footsteps above sound lighter. Footsteps below sound more muffled.",
+        Flag = "dropzone_footstep_elevation_strength",
+        Range = { 0, 100 },
+        Increment = 5,
+        Suffix = "%",
+        CurrentValue = elevationStrength,
+        Callback = function(value)
+            elevationStrength = value
+        end,
+    })
+    SoundTab._frame.Destroying:Once(function()
+        setEnhancedAudio(false)
+    end)
+end
+
+if game.PlaceId == 116409709288055 then
+    createSoundTab()
+end
 
 -- */  Teleport Tab  /* --
 createTeleportTab(Window, mountNotify, { flagsPrefix = "dropzone", tabIcon = "map-pin" })

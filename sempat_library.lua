@@ -3057,6 +3057,267 @@ local function buildInput(contentParent, props, scrollFrame)
 	return element
 end
 
+function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
+	props = props or {}
+	local GuiService = getService("GuiService")
+	local card, _, _, right = createElementCard(
+		contentParent,
+		props.Name or props.Title or "Keybind",
+		props.Content or props.Desc
+	)
+
+	local function resolveKeyCode(keyInput)
+		if keyInput == nil or keyInput == false then
+			return nil, "None"
+		end
+		if typeof(keyInput) == "EnumItem" and keyInput.EnumType == Enum.KeyCode then
+			if keyInput == Enum.KeyCode.Unknown then
+				return nil, "None"
+			end
+			return keyInput, keyInput.Name
+		end
+		if type(keyInput) ~= "string" then
+			return nil, "None"
+		end
+		local trimmed = trimText(keyInput)
+		if trimmed == "" or string.lower(trimmed) == "none" then
+			return nil, "None"
+		end
+		trimmed = trimmed:gsub("^Enum%.KeyCode%.", "")
+		local okDirect, directItem = pcall(function()
+			return Enum.KeyCode[trimmed]
+		end)
+		if okDirect and typeof(directItem) == "EnumItem" and directItem ~= Enum.KeyCode.Unknown then
+			return directItem, directItem.Name
+		end
+		local lowerTarget = string.lower(trimmed)
+		for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
+			if item ~= Enum.KeyCode.Unknown and string.lower(item.Name) == lowerTarget then
+				return item, item.Name
+			end
+		end
+		return nil, "None"
+	end
+
+	local initialInput = props.CurrentKeybind
+	if initialInput == nil then
+		initialInput = props.Value
+	end
+	if initialInput == nil then
+		initialInput = props.CurrentValue
+	end
+	local currentKeyCode, currentKeyName = resolveKeyCode(initialInput)
+	local listening = false
+	local hovered = false
+
+	local button = new("TextButton", {
+		Name = "KeybindButton",
+		BackgroundColor3 = THEME.dropdownSearch,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 30),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextColor3 = currentKeyCode and THEME.text or THEME.muted,
+		Text = currentKeyName,
+		AutoButtonColor = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = right,
+	})
+	corner(button, 6)
+	local buttonStroke = stroke(button, THEME.stroke, 0.4)
+
+	local function applyVisuals()
+		if not button.Parent then
+			return
+		end
+		if listening then
+			button.Text = "Press key..."
+			button.TextColor3 = appliedAccentColor
+			button.BackgroundColor3 = THEME.cardHover
+			buttonStroke.Color = appliedAccentColor
+			buttonStroke.Transparency = 0.15
+		else
+			button.Text = currentKeyName
+			button.TextColor3 = currentKeyCode and THEME.text or THEME.muted
+			button.BackgroundColor3 = hovered and THEME.cardHover or THEME.dropdownSearch
+			buttonStroke.Color = THEME.stroke
+			buttonStroke.Transparency = 0.4
+		end
+	end
+
+	local function stopListening()
+		if not listening then
+			return
+		end
+		listening = false
+		if SempatLibrary._activeKeybindCancel == stopListening then
+			SempatLibrary._activeKeybindCancel = nil
+			SempatLibrary._listeningKeybind = false
+		end
+		applyVisuals()
+	end
+
+	local element = {
+		CurrentKeybind = currentKeyName,
+		Type = "Keybind",
+	}
+
+	function element:GetValue()
+		return element.CurrentKeybind
+	end
+
+	function element:Set(newKey, skipCallback)
+		stopListening()
+		local nextCode, nextName = resolveKeyCode(newKey)
+		currentKeyCode = nextCode
+		currentKeyName = nextName
+		element.CurrentKeybind = currentKeyName
+		applyVisuals()
+		if skipCallback ~= true then
+			if props.CallOnChange == true then
+				safeCallback(props.Callback, currentKeyName, currentKeyCode)
+			end
+			if type(props.OnChange) == "function" then
+				safeCallback(props.OnChange, currentKeyName, currentKeyCode)
+			elseif type(props.ChangedCallback) == "function" then
+				safeCallback(props.ChangedCallback, currentKeyName, currentKeyCode)
+			end
+		end
+	end
+
+	function element:SetValue(newKey, skipCallback)
+		element:Set(newKey, skipCallback)
+	end
+
+	button.MouseEnter:Connect(function()
+		hovered = true
+		applyVisuals()
+	end)
+	button.MouseLeave:Connect(function()
+		hovered = false
+		applyVisuals()
+	end)
+	button.Activated:Connect(function()
+		if listening then
+			stopListening()
+			return
+		end
+		if type(SempatLibrary._activeKeybindCancel) == "function" then
+			pcall(SempatLibrary._activeKeybindCancel)
+		end
+		listening = true
+		SempatLibrary._listeningKeybind = true
+		SempatLibrary._activeKeybindCancel = stopListening
+		applyVisuals()
+	end)
+
+	local inputConn
+	inputConn = UserInputService.InputBegan:Connect(function(input, processed)
+		if not card.Parent then
+			stopListening()
+			if inputConn then
+				inputConn:Disconnect()
+				inputConn = nil
+			end
+			return
+		end
+
+		if listening then
+			if input.UserInputType ~= Enum.UserInputType.Keyboard then
+				return
+			end
+			if input.KeyCode == Enum.KeyCode.Unknown then
+				return
+			end
+			SempatLibrary._lastCapturedInput = input
+			task.defer(function()
+				if SempatLibrary._lastCapturedInput == input then
+					SempatLibrary._lastCapturedInput = nil
+				end
+			end)
+			if input.KeyCode == Enum.KeyCode.Escape then
+				stopListening()
+				return
+			end
+			if input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Delete then
+				element:Set("None")
+				return
+			end
+			element:Set(input.KeyCode)
+			return
+		end
+
+		if SempatLibrary._listeningKeybind or SempatLibrary._lastCapturedInput == input then
+			return
+		end
+		if not currentKeyCode then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+		if input.KeyCode ~= currentKeyCode then
+			return
+		end
+		if UserInputService:GetFocusedTextBox() ~= nil then
+			return
+		end
+		if GuiService and GuiService.MenuIsOpen then
+			return
+		end
+		if processed and props.IgnoreGameProcessed ~= true then
+			return
+		end
+		if props.CallOnChange == true then
+			return
+		end
+
+		if props.HoldToInteract == true then
+			local stateConn
+			stateConn = input.Changed:Connect(function(prop)
+				if prop == "UserInputState" and input.UserInputState == Enum.UserInputState.End then
+					if stateConn then
+						stateConn:Disconnect()
+						stateConn = nil
+					end
+					safeCallback(props.Callback, false)
+				end
+			end)
+			safeCallback(props.Callback, true)
+		else
+			safeCallback(props.Callback, currentKeyName)
+		end
+	end)
+
+	card.Destroying:Connect(function()
+		stopListening()
+		if inputConn then
+			inputConn:Disconnect()
+			inputConn = nil
+		end
+	end)
+
+	registerThemeRefresher(function()
+		if button.Parent then
+			applyVisuals()
+		end
+	end)
+	registerAccentRefresher(function()
+		if button.Parent then
+			applyVisuals()
+		end
+	end)
+
+	if props.Flag and not props.Ext then
+		registerFlag(props.Flag, element)
+	end
+
+	scheduleCanvasUpdate(scrollFrame)
+	return element
+end
+
 local function buildParagraph(contentParent, props, scrollFrame)
 	local frame = new("Frame", {
 		Name = "Paragraph",
@@ -3354,6 +3615,11 @@ local function bindElementCreators(api, getParent, scrollFrame)
 		return buildInput(getParent(), props, scrollFrame)
 	end
 	api.Input = api.CreateInput
+
+	function api:CreateKeybind(props)
+		return SempatLibrary._buildKeybind(getParent(), props, scrollFrame)
+	end
+	api.Keybind = api.CreateKeybind
 
 	function api:CreateParagraph(props)
 		return buildParagraph(getParent(), props, scrollFrame)
@@ -4659,7 +4925,7 @@ local function createWindowState(refs)
 		refs.setToggleKeyCode(keyCode)
 		if keyCode and not refs.isMobile then
 			toggleKeyConnection = UserInputService.InputBegan:Connect(function(input, processed)
-				if processed then
+				if processed or SempatLibrary._listeningKeybind or SempatLibrary._lastCapturedInput == input then
 					return
 				end
 				if input.UserInputType ~= Enum.UserInputType.Keyboard then
