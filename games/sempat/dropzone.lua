@@ -2367,7 +2367,8 @@ local function createAudioTab()
             if not cur then
                 return nil
             end
-            cur = cur:FindFirstChild(select(i, ...))
+            local segment = select(i, ...)
+            cur = cur:FindFirstChild(segment)
         end
         if cur and cur:IsA("SoundGroup") then
             return cur
