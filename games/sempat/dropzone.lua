@@ -2222,6 +2222,2122 @@ local function createMainTab()
 end
 createMainTab()
 
+-- */  Audio Tab  /* --
+local function createAudioTab()
+    local SoundService = cloneref(game:GetService("SoundService"))
+    local AudioTab = Window:CreateTab("Audio", "headphones")
+
+    local CONST = {
+        RENDER_STEP_NAME = "SempatDropzoneSpatialAudio",
+        HOST_NAME = "SempatSpatialAudioHost",
+        EQ_NAME = "SempatSpatialEQ",
+        POOL_SIZE = 36,
+        UNITS_STUDS_PER_METER = 1 / 0.36,
+        OCC_INTERVAL = 0.06,
+        EXCLUDED_FOLDERS = {
+            "Live",
+            "Vehicles",
+            "Loot",
+            "FX",
+            "Projectiles",
+            "DeployFX",
+            "PingFX",
+            "FootstepFX",
+            "AudioEmitters",
+            "ZoneFX",
+            "FarViewFX",
+            "GlassShards",
+            "ArenaFX",
+            "StreamFocus",
+        },
+        NATURE_FOLDERS = { "Nature", "Vegetation" },
+        DEFAULT_TEST_SOUND_ID = "rbxassetid://101027282350561",
+    }
+
+    local cfg = {
+        enabled = false,
+        engine = "HRTF 360 (Audio API)",
+        listenerMode = "Head + Camera Look",
+        acousticSim = true,
+        footsteps = true,
+        gunshots = true,
+        worldSfx = true,
+        frontBackCue = true,
+        elevationCue = true,
+        liveOcclusion = true,
+        airAbsorption = true,
+        cueStrength = 1.0,
+        footstepMinDist = 3.5,
+        footstepRangeScale = 1.15,
+        masterGain = 1.0,
+        enemyFootstepGain = 1.25,
+        teamFootstepGain = 0.65,
+        ownFootstepGain = 0.6,
+        gunshotGain = 1.0,
+        worldGain = 1.0,
+    }
+
+    local orig = {
+        saved = false,
+        distanceFactor = nil,
+        acousticSim = nil,
+        footstepRollOffMode = nil,
+        footstepRollOffMin = nil,
+        footstepFarMuffle = nil,
+        groupVolumes = {},
+    }
+
+    local st = {
+        hostPart = nil,
+        listenerAtt = nil,
+        listener = nil,
+        deviceOutput = nil,
+        listenerWire = nil,
+        audioApiReady = false,
+        audioApiChecked = false,
+        assetPropName = "Asset",
+        hasPlaybackRegion = false,
+        voices = {},
+        voiceCursor = 0,
+        legacyTracked = {}, -- [Sound] = { cat, sourceObj, isLeft, isRight, isTeammate, occSmooth, nextOccAt, baseVol, savedRollOffMode, savedRollOffMin }
+        hookedSounds = {}, -- [Sound] = { connPlayed, connAncestry, cat, charModel }
+        watcherConns = {},
+        footstepConfig = nil,
+        footstepConfigTried = false,
+        rayParams = RaycastParams.new(),
+        rayFilterAt = -10,
+        natureFolders = {},
+        listenerSyncAt = 0,
+        testToken = 0,
+        testVoice = nil,
+    }
+
+    st.rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    st.rayParams.IgnoreWater = true
+    pcall(function()
+        st.rayParams.RespectCanCollide = true
+    end)
+
+    local function dropdownFirst(valueOrTable)
+        if type(valueOrTable) == "table" then
+            return valueOrTable[1]
+        end
+        return valueOrTable
+    end
+
+    local function parseSliderNumber(value)
+        local n = tonumber(value)
+        if not n and type(value) == "table" then
+            n = tonumber(value[1])
+        end
+        return n
+    end
+
+    local function resolveFootstepConfig()
+        if st.footstepConfig ~= nil then
+            return st.footstepConfig
+        end
+        if st.footstepConfigTried then
+            return nil
+        end
+        st.footstepConfigTried = true
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local presentation = systems and systems:FindFirstChild("Presentation")
+        local fsSys = presentation and presentation:FindFirstChild("FootstepSystem")
+        local pkg = fsSys and fsSys:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("FootstepConfig")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" then
+                st.footstepConfig = mod
+                return mod
+            end
+        end
+        return nil
+    end
+
+    local function getSoundGroupByPath(...)
+        local cur = SoundService
+        local count = select("#", ...)
+        for i = 1, count do
+            if not cur then
+                return nil
+            end
+            cur = cur:FindFirstChild(select(i, ...))
+        end
+        if cur and cur:IsA("SoundGroup") then
+            return cur
+        end
+        return nil
+    end
+
+    local function getSoundGroupChainGain(soundGroup)
+        local gain = 1
+        local cur = soundGroup
+        local depth = 0
+        while cur and cur:IsA("SoundGroup") and depth < 8 do
+            gain = gain * math.max(0, cur.Volume)
+            cur = cur.Parent
+            depth = depth + 1
+        end
+        return gain
+    end
+
+    local function saveOriginals()
+        if orig.saved then
+            return
+        end
+        orig.saved = true
+        pcall(function()
+            orig.distanceFactor = SoundService.DistanceFactor
+        end)
+        pcall(function()
+            orig.acousticSim = SoundService.AcousticSimulationEnabled
+        end)
+
+        local fsCfg = resolveFootstepConfig()
+        if fsCfg then
+            orig.footstepRollOffMode = fsCfg.RollOffMode
+            orig.footstepRollOffMin = fsCfg.RollOffMin
+            orig.footstepFarMuffle = fsCfg.FarMuffle
+        end
+
+        local grpMine = getSoundGroupByPath("Master", "Effects", "Footsteps", "FootstepsMine")
+        local grpTeam = getSoundGroupByPath("Master", "Effects", "Footsteps", "FootstepsTeam")
+        local grpFoot = getSoundGroupByPath("Master", "Effects", "Footsteps")
+        if grpMine then
+            orig.groupVolumes.Mine = grpMine.Volume
+        end
+        if grpTeam then
+            orig.groupVolumes.Team = grpTeam.Volume
+        end
+        if grpFoot then
+            orig.groupVolumes.Footsteps = grpFoot.Volume
+        end
+    end
+
+    local function applySoundGroupMix()
+        if not cfg.enabled then
+            return
+        end
+        local grpMine = getSoundGroupByPath("Master", "Effects", "Footsteps", "FootstepsMine")
+        if grpMine then
+            local baseMine = orig.groupVolumes.Mine or 0.5
+            grpMine.Volume = math.clamp(baseMine * cfg.ownFootstepGain, 0, 2)
+        end
+    end
+
+    local function applyFootstepConfigPatch()
+        local fsCfg = resolveFootstepConfig()
+        if not fsCfg then
+            return
+        end
+        if cfg.enabled and cfg.footsteps then
+            fsCfg.RollOffMode = "InverseTapered"
+            fsCfg.RollOffMin = cfg.footstepMinDist
+            if cfg.engine == "HRTF 360 (Audio API)" then
+                fsCfg.FarMuffle = false
+            else
+                fsCfg.FarMuffle = cfg.airAbsorption and { High = -10, Mid = -3 } or false
+            end
+        elseif orig.saved then
+            if orig.footstepRollOffMode ~= nil then
+                fsCfg.RollOffMode = orig.footstepRollOffMode
+            end
+            if orig.footstepRollOffMin ~= nil then
+                fsCfg.RollOffMin = orig.footstepRollOffMin
+            end
+            fsCfg.FarMuffle = orig.footstepFarMuffle
+        end
+    end
+
+    local function applySoundServiceSettings()
+        if not cfg.enabled then
+            if orig.saved then
+                if orig.distanceFactor ~= nil then
+                    pcall(function()
+                        SoundService.DistanceFactor = orig.distanceFactor
+                    end)
+                end
+                if orig.acousticSim ~= nil then
+                    pcall(function()
+                        SoundService.AcousticSimulationEnabled = orig.acousticSim
+                    end)
+                end
+            end
+            return
+        end
+
+        pcall(function()
+            SoundService.DistanceFactor = CONST.UNITS_STUDS_PER_METER
+        end)
+        pcall(function()
+            SoundService.AcousticSimulationEnabled = cfg.acousticSim == true
+        end)
+        if st.listener and st.listener.Parent then
+            pcall(function()
+                st.listener.AcousticSimulationEnabled = cfg.acousticSim == true
+            end)
+        end
+        for i = 1, #st.voices do
+            local v = st.voices[i]
+            if v and v.emitter and v.emitter.Parent then
+                pcall(function()
+                    v.emitter.AcousticSimulationEnabled = cfg.acousticSim == true
+                end)
+            end
+        end
+    end
+
+    local function getListenerCFrame()
+        local camera = Workspace.CurrentCamera
+        local localChar = resolveLocalCharacter()
+        local head = localChar and localChar:FindFirstChild("Head")
+        if not (head and head:IsA("BasePart")) then
+            head = nil
+        end
+
+        if cfg.listenerMode == "Camera" then
+            if camera then
+                return camera.CFrame
+            end
+            return head and head.CFrame or CFrame.new()
+        elseif cfg.listenerMode == "Character Head" then
+            if head then
+                return head.CFrame
+            end
+            return camera and camera.CFrame or CFrame.new()
+        else
+            -- "Head + Camera Look": ear position on Head, 360 look orientation from Camera
+            if head and camera then
+                local camCF = camera.CFrame
+                return CFrame.fromMatrix(head.Position, camCF.RightVector, camCF.UpVector)
+            elseif camera then
+                return camera.CFrame
+            elseif head then
+                return head.CFrame
+            end
+            return CFrame.new()
+        end
+    end
+
+    local function syncLegacyListener(force)
+        local now = os.clock()
+        if not force and (now - st.listenerSyncAt) < 0.2 then
+            return
+        end
+        st.listenerSyncAt = now
+
+        local localChar = resolveLocalCharacter()
+        local head = localChar and localChar:FindFirstChild("Head")
+        if not (head and head:IsA("BasePart")) then
+            head = nil
+        end
+
+        if cfg.listenerMode == "Camera" or not head then
+            pcall(function()
+                SoundService:SetListener(Enum.ListenerType.Camera)
+            end)
+        elseif cfg.listenerMode == "Character Head" then
+            pcall(function()
+                SoundService:SetListener(Enum.ListenerType.ObjectCFrame, head)
+            end)
+        else
+            pcall(function()
+                SoundService:SetListener(Enum.ListenerType.ObjectPosition, head)
+            end)
+        end
+    end
+
+    local function updateListenerAngleCurve()
+        if not (st.listener and st.listener.Parent) then
+            return
+        end
+        local s = cfg.frontBackCue and math.clamp(cfg.cueStrength, 0, 2) or 0
+        -- Subtle human head-shadow polar attenuation (keeps rear enemies clearly audible while reinforcing 360 front/back)
+        local sideDrop = math.clamp(0.06 * s, 0, 0.14)
+        local rearDrop = math.clamp(0.18 * s, 0, 0.34)
+        pcall(function()
+            st.listener:SetAngleAttenuation({
+                [0] = 1.0,
+                [45] = 1.0 - sideDrop * 0.25,
+                [90] = 1.0 - sideDrop,
+                [135] = 1.0 - rearDrop * 0.72,
+                [180] = 1.0 - rearDrop,
+            })
+        end)
+    end
+
+    local function buildDistanceCurve(minDist, maxDist)
+        local mn = math.max(1, minDist or 4)
+        local mx = math.max(mn + 4, maxDist or 120)
+        local span = mx - mn
+        local curve = {
+            [0] = 1.0,
+            [mn] = 1.0,
+        }
+        local steps = 10
+        for i = 1, steps - 1 do
+            local frac = i / steps
+            local d = mn + span * (frac * frac) -- denser samples near the listener for smooth close-range scaling
+            local inv = mn / d
+            local taper = 1 - ((d - mn) / span) ^ 1.7
+            local gain = math.clamp(inv * (0.28 + 0.72 * taper), 0.005, 1.0)
+            curve[d] = gain
+        end
+        curve[mx] = 0.0
+        return curve
+    end
+
+    local function destroyAudioApiRig()
+        for i = 1, #st.voices do
+            local v = st.voices[i]
+            if v and v.player then
+                pcall(function()
+                    v.player:Stop()
+                end)
+            end
+        end
+        table.clear(st.voices)
+        st.voiceCursor = 0
+
+        if st.listenerWire then
+            pcall(function()
+                st.listenerWire:Destroy()
+            end)
+            st.listenerWire = nil
+        end
+        if st.deviceOutput then
+            pcall(function()
+                st.deviceOutput:Destroy()
+            end)
+            st.deviceOutput = nil
+        end
+        if st.listener then
+            pcall(function()
+                st.listener:Destroy()
+            end)
+            st.listener = nil
+        end
+        if st.hostPart then
+            pcall(function()
+                st.hostPart:Destroy()
+            end)
+            st.hostPart = nil
+        end
+        st.listenerAtt = nil
+        st.audioApiReady = false
+    end
+
+    local function ensureAudioApiRig()
+        if st.audioApiReady and st.hostPart and st.hostPart.Parent and st.listener and st.listener.Parent then
+            return true
+        end
+
+        destroyAudioApiRig()
+
+        local okProbe, probeErr = pcall(function()
+            local testPlayer = Instance.new("AudioPlayer")
+            local okAsset = pcall(function()
+                testPlayer.Asset = ""
+            end)
+            if okAsset then
+                st.assetPropName = "Asset"
+            else
+                local okAssetId = pcall(function()
+                    testPlayer.AssetId = ""
+                end)
+                assert(okAssetId, "AudioPlayer has neither Asset nor AssetId")
+                st.assetPropName = "AssetId"
+            end
+            st.hasPlaybackRegion = pcall(function()
+                testPlayer.PlaybackRegion = NumberRange.new(0, 1)
+            end)
+            testPlayer:Destroy()
+
+            local e = Instance.new("AudioEmitter")
+            e:Destroy()
+            local l = Instance.new("AudioListener")
+            l:Destroy()
+            local o = Instance.new("AudioDeviceOutput")
+            o:Destroy()
+            local eq = Instance.new("AudioEqualizer")
+            eq:Destroy()
+            local w = Instance.new("Wire")
+            w:Destroy()
+        end)
+
+        st.audioApiChecked = true
+        if not okProbe then
+            warn("[Dropzone Audio] Modern Audio API unavailable, falling back to Enhanced Legacy:", tostring(probeErr))
+            st.audioApiReady = false
+            return false
+        end
+
+        local okBuild, buildErr = pcall(function()
+            local hostParent = Workspace:FindFirstChild("AudioEmitters") or Workspace
+            local stale = hostParent:FindFirstChild(CONST.HOST_NAME)
+            if stale then
+                stale:Destroy()
+            end
+
+            local host = Instance.new("Part")
+            host.Name = CONST.HOST_NAME
+            host.Anchored = true
+            host.CanCollide = false
+            host.CanQuery = false
+            host.CanTouch = false
+            host.Transparency = 1
+            host.Size = Vector3.new(0.2, 0.2, 0.2)
+            host.CFrame = CFrame.new(0, 0, 0)
+            host.Parent = hostParent
+            st.hostPart = host
+
+            local listenerAtt = Instance.new("Attachment")
+            listenerAtt.Name = "SpatialListenerAtt"
+            listenerAtt.WorldCFrame = getListenerCFrame()
+            listenerAtt.Parent = host
+            st.listenerAtt = listenerAtt
+
+            local listener = Instance.new("AudioListener")
+            listener.Name = "SpatialListener"
+            pcall(function()
+                listener.AcousticSimulationEnabled = cfg.acousticSim == true
+            end)
+            listener.Parent = listenerAtt
+            st.listener = listener
+
+            local deviceOutput = Instance.new("AudioDeviceOutput")
+            deviceOutput.Name = "SpatialOutput"
+            deviceOutput.Parent = listener
+            st.deviceOutput = deviceOutput
+
+            local lWire = Instance.new("Wire")
+            lWire.Name = "ListenerToOutput"
+            lWire.SourceInstance = listener
+            lWire.TargetInstance = deviceOutput
+            lWire.Parent = listener
+            st.listenerWire = lWire
+
+            updateListenerAngleCurve()
+
+            for i = 1, CONST.POOL_SIZE do
+                local att = Instance.new("Attachment")
+                att.Name = "VoiceAtt_" .. tostring(i)
+                att.WorldPosition = Vector3.new(0, -1000, 0)
+                att.Parent = host
+
+                local player = Instance.new("AudioPlayer")
+                player.Name = "VoicePlayer_" .. tostring(i)
+                player.Volume = 0
+                player.Looping = false
+                player.Parent = att
+
+                local eq = Instance.new("AudioEqualizer")
+                eq.Name = "VoiceEQ_" .. tostring(i)
+                eq.LowGain = 0
+                eq.MidGain = 0
+                eq.HighGain = 0
+                eq.Parent = att
+
+                local emitter = Instance.new("AudioEmitter")
+                emitter.Name = "VoiceEmitter_" .. tostring(i)
+                pcall(function()
+                    emitter.AcousticSimulationEnabled = cfg.acousticSim == true
+                end)
+                emitter.Parent = att
+
+                local w1 = Instance.new("Wire")
+                w1.SourceInstance = player
+                w1.TargetInstance = eq
+                w1.Parent = att
+
+                local w2 = Instance.new("Wire")
+                w2.SourceInstance = eq
+                w2.TargetInstance = emitter
+                w2.Parent = att
+
+                st.voices[i] = {
+                    active = false,
+                    att = att,
+                    player = player,
+                    eq = eq,
+                    emitter = emitter,
+                    lastAsset = "",
+                    lastMinDist = -1,
+                    lastMaxDist = -1,
+                    srcSound = nil,
+                    cat = "world",
+                    baseVol = 0,
+                    groupRef = nil,
+                    isTeammate = false,
+                    followChar = nil,
+                    followPart = nil,
+                    followFoot = nil,
+                    worldPos = Vector3.new(0, -1000, 0),
+                    startPos = 0,
+                    stopAtTimePos = nil,
+                    hardEndClock = 0,
+                    startedAt = 0,
+                    seekApplied = true,
+                    rollOffMin = 4,
+                    rollOffMax = 120,
+                    occSmooth = 0,
+                    occTarget = 0,
+                    nextOccAt = 0,
+                    isTest = false,
+                }
+            end
+        end)
+
+        if not okBuild then
+            warn("[Dropzone Audio] Failed to build Audio API rig:", tostring(buildErr))
+            destroyAudioApiRig()
+            return false
+        end
+
+        st.audioApiReady = true
+        return true
+    end
+
+    local function refreshRayFilter()
+        local now = os.clock()
+        if (now - st.rayFilterAt) < 1.0 then
+            return
+        end
+        st.rayFilterAt = now
+
+        local excl = {}
+        for i = 1, #CONST.EXCLUDED_FOLDERS do
+            local f = Workspace:FindFirstChild(CONST.EXCLUDED_FOLDERS[i])
+            if f then
+                table.insert(excl, f)
+            end
+        end
+        if st.hostPart and st.hostPart.Parent then
+            table.insert(excl, st.hostPart)
+        end
+        local cam = Workspace.CurrentCamera
+        if cam then
+            table.insert(excl, cam)
+        end
+        st.rayParams.FilterDescendantsInstances = excl
+
+        local mapFolder = Workspace:FindFirstChild("Map")
+        local nats = {}
+        if mapFolder then
+            for i = 1, #CONST.NATURE_FOLDERS do
+                local nf = mapFolder:FindFirstChild(CONST.NATURE_FOLDERS[i])
+                if nf then
+                    table.insert(nats, nf)
+                end
+            end
+        end
+        st.natureFolders = nats
+    end
+
+    local function hitWeight(result)
+        local inst = result.Instance
+        if inst == Workspace.Terrain then
+            return 1.0
+        end
+        if not inst:IsA("BasePart") or result.Material == Enum.Material.Glass or inst:GetAttribute("Glass") == true or inst:GetAttribute("VehGlass") == true then
+            return 0.4
+        end
+        for i = 1, #st.natureFolders do
+            if inst:IsDescendantOf(st.natureFolders[i]) then
+                return 0.35
+            end
+        end
+        local sz = inst.Size
+        local mn = math.min(sz.X, sz.Y, sz.Z)
+        local mx = math.max(sz.X, sz.Y, sz.Z)
+        local mid = sz.X + sz.Y + sz.Z - mn - mx
+        if mn < 0.45 or mid < 4 then
+            return 0.5
+        end
+        return 1.0
+    end
+
+    local function computeOcclusion(listenerPos, srcPos)
+        local delta = srcPos - listenerPos
+        local mag = delta.Magnitude
+        if mag < 1.5 then
+            return 0
+        end
+        refreshRayFilter()
+
+        local hit1 = Workspace:Raycast(listenerPos, delta, st.rayParams)
+        if not hit1 then
+            return 0
+        end
+        local w1 = hitWeight(hit1)
+        local hit2 = Workspace:Raycast(srcPos, -delta, st.rayParams)
+        if not hit2 then
+            return w1
+        end
+        local w2 = hitWeight(hit2)
+        if (hit2.Position - hit1.Position).Magnitude <= 3.0 then
+            return math.max(w1, w2)
+        end
+        if hit2.Instance == hit1.Instance and w1 < 1 then
+            return w1
+        end
+        return math.min(w1 + w2, 1.8)
+    end
+
+    local function computeSpatialEQ(listenerCF, srcPos, rollOffMin, rollOffMax, occSmooth, isHrtf)
+        local delta = srcPos - listenerCF.Position
+        local dist = delta.Magnitude
+        local lowGain = 0
+        local midGain = 0
+        local highGain = 0
+        local volMult = 1
+
+        local strength = math.clamp(cfg.cueStrength, 0, 2)
+
+        if dist > 0.05 then
+            local dir = delta / dist
+
+            -- 1. Smooth 360 Front vs Behind pinna shadow cueing
+            if cfg.frontBackCue and strength > 0 then
+                local frontDot = dir:Dot(listenerCF.LookVector)
+                -- Smoothstep starting gently past 75 deg so panning across 90 deg is seamless
+                local t = math.clamp((0.25 - frontDot) / 1.25, 0, 1)
+                local behind = t * t * (3 - 2 * t)
+                local rearScale = isHrtf and 0.85 or 1.0
+                highGain = highGain - (9.5 * behind * strength * rearScale)
+                midGain = midGain - (2.2 * behind * strength * rearScale)
+                lowGain = lowGain + (1.0 * behind * strength * rearScale)
+            end
+
+            -- 2. Vertical / Multi-story Above vs Below cueing
+            if cfg.elevationCue and strength > 0 then
+                local absDy = math.abs(delta.Y)
+                if absDy > 2.5 then
+                    local vertWeight = math.clamp((absDy - 2.5) / 7.5, 0, 1)
+                    local elev = math.clamp(dir:Dot(listenerCF.UpVector), -1, 1)
+                    if elev > 0 then
+                        -- Sound is ABOVE listener (upstairs / roof): crisper highs, tighter bass
+                        local amt = elev * vertWeight * strength
+                        highGain = highGain + 2.8 * amt
+                        midGain = midGain + 0.8 * amt
+                        lowGain = lowGain - 5.0 * amt
+                    else
+                        -- Sound is BELOW listener (downstairs / under floor): muffled highs, warmer floor thump
+                        local amt = (-elev) * vertWeight * strength
+                        highGain = highGain - 6.0 * amt
+                        midGain = midGain - 1.5 * amt
+                        lowGain = lowGain + 3.2 * amt
+                    end
+                end
+            end
+
+            -- 3. Distance air absorption (high frequencies decay faster over air)
+            if cfg.airAbsorption then
+                local mn = math.max(1, rollOffMin or 4)
+                local mx = math.max(mn + 4, rollOffMax or 120)
+                local airT = math.clamp((dist - mn) / (mx - mn), 0, 1)
+                highGain = highGain - (10.5 * airT)
+                midGain = midGain - (2.6 * airT)
+            end
+        end
+
+        -- 4. Smooth live wall occlusion
+        if cfg.liveOcclusion and occSmooth > 0.01 then
+            local o = math.clamp(occSmooth, 0, 1.8)
+            highGain = highGain - (14.5 * o)
+            midGain = midGain - (4.5 * o)
+            volMult = math.clamp(1.0 - (0.28 * o), 0.45, 1.0)
+        end
+
+        return math.clamp(lowGain, -40, 10), math.clamp(midGain, -40, 10), math.clamp(highGain, -60, 10), volMult
+    end
+
+    local function getCategoryGain(cat, isTeammate)
+        local master = math.clamp(cfg.masterGain, 0.1, 3)
+        if cat == "footstep" then
+            if isTeammate then
+                return master * cfg.teamFootstepGain
+            end
+            return master * cfg.enemyFootstepGain
+        elseif cat == "gunshot" then
+            return master * cfg.gunshotGain
+        else
+            return master * cfg.worldGain
+        end
+    end
+
+    local function resolveSoundWorldPos(sound, charModel, footSide)
+        if charModel and charModel.Parent then
+            if footSide == "L" or footSide == "R" then
+                local legName = footSide == "L" and "Left Leg" or "Right Leg"
+                local leg = charModel:FindFirstChild(legName)
+                if leg and leg:IsA("BasePart") then
+                    return leg.CFrame:PointToWorldSpace(Vector3.new(0, -leg.Size.Y * 0.5, 0))
+                end
+            end
+            local root = charModel:FindFirstChild("HumanoidRootPart") or charModel.PrimaryPart
+            if root and root:IsA("BasePart") then
+                if footSide == "L" or footSide == "R" then
+                    return root.Position - Vector3.new(0, 2.5, 0)
+                end
+                return root.Position
+            end
+        end
+
+        local parent = sound and sound.Parent
+        if parent then
+            if parent:IsA("Attachment") then
+                return parent.WorldPosition
+            elseif parent:IsA("BasePart") then
+                return parent.Position
+            end
+        end
+        return nil
+    end
+
+    local function estimateUnoccludedVolume(sound)
+        local vol = sound.Volume
+        local occEq = sound:FindFirstChild("Occlusion")
+        if occEq and occEq:IsA("EqualizerSoundEffect") and occEq.Enabled then
+            local hg = occEq.HighGain
+            if hg <= -22 then
+                vol = vol / 0.35
+            elseif hg <= -14 then
+                vol = vol / 0.55
+            elseif hg <= -5 then
+                vol = vol / 0.8
+            end
+        end
+        return math.clamp(vol, 0, 4)
+    end
+
+    local function isCharacterTeammate(charModel)
+        if not charModel then
+            return false
+        end
+        local localChar = resolveLocalCharacter()
+        if charModel == localChar then
+            return true
+        end
+        local myTeamId = localChar and localChar:GetAttribute("TeamId")
+        local targetTeamId = charModel:GetAttribute("TeamId")
+        if myTeamId ~= nil and targetTeamId ~= nil then
+            return myTeamId == targetTeamId
+        end
+        local plr = Players:GetPlayerFromCharacter(charModel)
+        if plr then
+            return isDropzoneTeammatePlayer(plr, charModel)
+        end
+        return false
+    end
+
+    local function isCategoryEnabled(cat)
+        if cat == "footstep" then
+            return cfg.footsteps == true
+        elseif cat == "gunshot" then
+            return cfg.gunshots == true
+        else
+            return cfg.worldSfx == true
+        end
+    end
+
+    local function allocateVoice(assetId)
+        -- 1. Prefer an inactive voice already loaded with the same AssetId (instant zero-load playback)
+        for i = 1, #st.voices do
+            local v = st.voices[i]
+            if not v.active and v.lastAsset == assetId then
+                return v
+            end
+        end
+        -- 2. Any inactive voice
+        for i = 1, #st.voices do
+            st.voiceCursor = (st.voiceCursor % #st.voices) + 1
+            local v = st.voices[st.voiceCursor]
+            if not v.active then
+                return v
+            end
+        end
+        -- 3. Steal oldest non-test voice
+        local oldest = nil
+        local oldestTime = math.huge
+        for i = 1, #st.voices do
+            local v = st.voices[i]
+            if not v.isTest and v.startedAt < oldestTime then
+                oldestTime = v.startedAt
+                oldest = v
+            end
+        end
+        return oldest
+    end
+
+    local function releaseVoice(v)
+        v.active = false
+        v.isTest = false
+        v.srcSound = nil
+        v.followChar = nil
+        v.followPart = nil
+        v.followFoot = nil
+        v.stopAtTimePos = nil
+        pcall(function()
+            v.player:Stop()
+        end)
+    end
+
+    local function mirrorSoundToHrtf(sound, cat, charModel)
+        if not (st.audioApiReady and sound and sound.Parent) then
+            return false
+        end
+        if sound.Looped then
+            return false
+        end
+        local soundId = sound.SoundId
+        if type(soundId) ~= "string" or soundId == "" then
+            return false
+        end
+
+        local rawVol = cfg.liveOcclusion and estimateUnoccludedVolume(sound) or sound.Volume
+        if rawVol <= 0.0005 then
+            return false
+        end
+
+        local footSide = nil
+        if cat == "footstep" then
+            if sound.Name == "FootstepL" then
+                footSide = "L"
+            elseif sound.Name == "FootstepR" then
+                footSide = "R"
+            end
+        end
+
+        local worldPos = resolveSoundWorldPos(sound, charModel, footSide)
+        if not worldPos then
+            return false
+        end
+
+        local voice = allocateVoice(soundId)
+        if not voice then
+            return false
+        end
+
+        local speed = math.max(0.1, sound.PlaybackSpeed)
+        local regionEnabled = false
+        local regionMin = 0
+        local regionMax = 0
+        pcall(function()
+            regionEnabled = sound.PlaybackRegionsEnabled == true
+            if regionEnabled then
+                local r = sound.PlaybackRegion
+                regionMin = r.Min
+                regionMax = r.Max
+            end
+        end)
+
+        local startPos = sound.TimePosition
+        if regionEnabled and regionMax > regionMin and (startPos < regionMin or startPos >= regionMax) then
+            startPos = regionMin
+        end
+
+        local minDist = sound.RollOffMinDistance
+        local maxDist = sound.RollOffMaxDistance
+        if cat == "footstep" then
+            minDist = cfg.footstepMinDist
+            maxDist = math.max(minDist + 8, maxDist * cfg.footstepRangeScale)
+        elseif cat == "gunshot" then
+            minDist = math.max(4, minDist * 0.65)
+        else
+            minDist = math.max(3, minDist * 0.75)
+        end
+
+        local isTeammate = (cat == "footstep") and isCharacterTeammate(charModel) or false
+        local listenerCF = getListenerCFrame()
+        local initOcc = cfg.liveOcclusion and computeOcclusion(listenerCF.Position, worldPos) or 0
+        local lowG, midG, highG, occVol = computeSpatialEQ(listenerCF, worldPos, minDist, maxDist, initOcc, true)
+
+        local groupGain = getSoundGroupChainGain(sound.SoundGroup)
+        -- If Team group already scaled groupGain down, avoid double-scaling with teamFootstepGain
+        local catGain = getCategoryGain(cat, isTeammate)
+        local finalVol = math.clamp(rawVol * groupGain * catGain * occVol, 0, 6)
+
+        local okPlay = pcall(function()
+            voice.att.WorldPosition = worldPos
+
+            local ap = voice.player
+            ap:Stop()
+            if voice.lastAsset ~= soundId then
+                ap[st.assetPropName] = soundId
+                voice.lastAsset = soundId
+            end
+
+            ap.Looping = false
+            ap.PlaybackSpeed = speed
+            if st.hasPlaybackRegion then
+                if regionEnabled and regionMax > regionMin then
+                    pcall(function()
+                        ap.PlaybackRegion = NumberRange.new(regionMin, regionMax)
+                    end)
+                else
+                    pcall(function()
+                        ap.PlaybackRegion = NumberRange.new(0, 600)
+                    end)
+                end
+            end
+            ap.TimePosition = startPos
+            ap.Volume = finalVol
+
+            voice.eq.LowGain = lowG
+            voice.eq.MidGain = midG
+            voice.eq.HighGain = highG
+
+            if math.abs(voice.lastMinDist - minDist) > 0.25 or math.abs(voice.lastMaxDist - maxDist) > 1.0 then
+                voice.emitter:SetDistanceAttenuation(buildDistanceCurve(minDist, maxDist))
+                voice.lastMinDist = minDist
+                voice.lastMaxDist = maxDist
+            end
+
+            ap:Play()
+        end)
+
+        if not okPlay then
+            releaseVoice(voice)
+            return false
+        end
+
+        -- Mute the legacy Sound without stopping it so Dropzone's voice pool keeps tracking IsPlaying normally
+        pcall(function()
+            sound.Volume = 0
+        end)
+
+        local now = os.clock()
+        voice.active = true
+        voice.isTest = false
+        voice.srcSound = sound
+        voice.cat = cat
+        voice.baseVol = rawVol
+        voice.groupRef = sound.SoundGroup
+        voice.isTeammate = isTeammate
+        -- Footsteps stay anchored at the ground contact spot where the foot hit; jump/land/chute follow root
+        if cat == "footstep" and footSide == nil and charModel then
+            voice.followChar = charModel
+            voice.followPart = charModel:FindFirstChild("HumanoidRootPart")
+        else
+            voice.followChar = nil
+            voice.followPart = nil
+        end
+        voice.followFoot = footSide
+        voice.worldPos = worldPos
+        voice.startPos = startPos
+        voice.seekApplied = (startPos <= 0.005)
+        voice.startedAt = now
+        voice.rollOffMin = minDist
+        voice.rollOffMax = maxDist
+        voice.occSmooth = initOcc
+        voice.occTarget = initOcc
+        voice.nextOccAt = now + CONST.OCC_INTERVAL
+
+        if regionEnabled and regionMax > regionMin then
+            voice.stopAtTimePos = regionMax
+            local dur = math.max(0.06, (regionMax - startPos) / speed)
+            voice.hardEndClock = now + dur + 0.04
+        else
+            voice.stopAtTimePos = nil
+            local tl = 0
+            pcall(function()
+                tl = sound.TimeLength
+            end)
+            if tl > 0.05 then
+                voice.hardEndClock = now + math.max(0.15, (tl - startPos) / speed) + 0.2
+            else
+                voice.hardEndClock = now + 5.0
+            end
+        end
+
+        return true
+    end
+
+    local function ensureLegacySpatialEQ(sound)
+        local eq = sound:FindFirstChild(CONST.EQ_NAME)
+        if eq and eq:IsA("EqualizerSoundEffect") then
+            return eq
+        end
+        eq = Instance.new("EqualizerSoundEffect")
+        eq.Name = CONST.EQ_NAME
+        eq.Archivable = false
+        eq.LowGain = 0
+        eq.MidGain = 0
+        eq.HighGain = 0
+        eq.Enabled = true
+        eq.Parent = sound
+        return eq
+    end
+
+    local function attachLegacyTracking(sound, cat, charModel)
+        if not (sound and sound.Parent) then
+            return
+        end
+        local entry = st.legacyTracked[sound]
+        if not entry then
+            entry = {
+                cat = cat,
+                charModel = charModel,
+                footSide = (sound.Name == "FootstepL" and "L") or (sound.Name == "FootstepR" and "R") or nil,
+                isTeammate = (cat == "footstep") and isCharacterTeammate(charModel) or false,
+                baseVol = nil,
+                occSmooth = 0,
+                occTarget = 0,
+                nextOccAt = 0,
+                savedRollOffMode = sound.RollOffMode,
+                savedRollOffMin = sound.RollOffMinDistance,
+                savedRollOffMax = sound.RollOffMaxDistance,
+            }
+            st.legacyTracked[sound] = entry
+        end
+
+        if cat == "footstep" then
+            entry.isTeammate = isCharacterTeammate(charModel)
+            pcall(function()
+                sound.RollOffMode = Enum.RollOffMode.InverseTapered
+                sound.RollOffMinDistance = cfg.footstepMinDist
+                sound.RollOffMaxDistance = math.max(cfg.footstepMinDist + 8, sound.RollOffMaxDistance * cfg.footstepRangeScale)
+            end)
+        end
+
+        if not sound.Looped then
+            entry.baseVol = cfg.liveOcclusion and estimateUnoccludedVolume(sound) or sound.Volume
+        else
+            entry.baseVol = nil
+        end
+
+        if cfg.liveOcclusion then
+            local gameOcc = sound:FindFirstChild("Occlusion")
+            if gameOcc and gameOcc:IsA("EqualizerSoundEffect") and gameOcc.Enabled then
+                gameOcc.Enabled = false
+            end
+        end
+
+        local listenerCF = getListenerCFrame()
+        local srcPos = resolveSoundWorldPos(sound, charModel, entry.footSide)
+        if srcPos then
+            local initOcc = cfg.liveOcclusion and computeOcclusion(listenerCF.Position, srcPos) or 0
+            entry.occSmooth = initOcc
+            entry.occTarget = initOcc
+            entry.nextOccAt = os.clock() + CONST.OCC_INTERVAL
+            local lowG, midG, highG, occVol = computeSpatialEQ(
+                listenerCF,
+                srcPos,
+                sound.RollOffMinDistance,
+                sound.RollOffMaxDistance,
+                initOcc,
+                false
+            )
+            local eq = ensureLegacySpatialEQ(sound)
+            eq.LowGain = lowG
+            eq.MidGain = midG
+            eq.HighGain = highG
+            if entry.baseVol ~= nil then
+                local catGain = getCategoryGain(cat, entry.isTeammate)
+                pcall(function()
+                    sound.Volume = math.clamp(entry.baseVol * catGain * occVol, 0, 6)
+                end)
+            end
+        else
+            ensureLegacySpatialEQ(sound)
+        end
+    end
+
+    local function onTrackedSoundPlayed(sound, cat, charModel)
+        if not (cfg.enabled and isCategoryEnabled(cat)) then
+            return
+        end
+        if not (sound and sound.Parent) then
+            return
+        end
+
+        if cfg.engine == "HRTF 360 (Audio API)" and not sound.Looped then
+            if ensureAudioApiRig() then
+                if mirrorSoundToHrtf(sound, cat, charModel) then
+                    return
+                end
+            end
+        end
+
+        -- Enhanced Legacy fallback (also used for Looped sounds like vehicle engines)
+        attachLegacyTracking(sound, cat, charModel)
+    end
+
+    local function hookSoundInstance(sound, cat, charModel)
+        if not (sound and sound:IsA("Sound")) then
+            return
+        end
+        if st.hookedSounds[sound] then
+            return
+        end
+
+        local rec = {
+            cat = cat,
+            charModel = charModel,
+            connPlayed = nil,
+            connAncestry = nil,
+        }
+        st.hookedSounds[sound] = rec
+
+        rec.connPlayed = sound.Played:Connect(function()
+            onTrackedSoundPlayed(sound, cat, charModel)
+        end)
+        rec.connAncestry = sound.AncestryChanged:Connect(function(_, newParent)
+            if newParent == nil then
+                if rec.connPlayed then
+                    rec.connPlayed:Disconnect()
+                end
+                if rec.connAncestry then
+                    rec.connAncestry:Disconnect()
+                end
+                st.hookedSounds[sound] = nil
+                st.legacyTracked[sound] = nil
+            end
+        end)
+
+        if cat == "footstep" and cfg.enabled and cfg.footsteps then
+            pcall(function()
+                sound.RollOffMode = Enum.RollOffMode.InverseTapered
+                sound.RollOffMinDistance = cfg.footstepMinDist
+            end)
+        end
+
+        if sound.IsPlaying then
+            onTrackedSoundPlayed(sound, cat, charModel)
+        end
+    end
+
+    local function addWatcherConn(conn)
+        if conn then
+            table.insert(st.watcherConns, conn)
+        end
+    end
+
+    local function watchCharacterFootsteps(charModel)
+        if not (charModel and charModel:IsA("Model")) then
+            return
+        end
+        local localChar = resolveLocalCharacter()
+        if charModel == localChar or charModel:GetAttribute("UserId") == LocalPlayer.UserId then
+            return
+        end
+
+        local function bindRoot(root)
+            if not (root and root:IsA("BasePart")) then
+                return
+            end
+            for _, child in ipairs(root:GetChildren()) do
+                if child:IsA("Sound") then
+                    hookSoundInstance(child, "footstep", charModel)
+                end
+            end
+            addWatcherConn(root.ChildAdded:Connect(function(child)
+                if child:IsA("Sound") then
+                    hookSoundInstance(child, "footstep", charModel)
+                end
+            end))
+        end
+
+        local root = charModel:FindFirstChild("HumanoidRootPart")
+        if root then
+            bindRoot(root)
+        else
+            addWatcherConn(charModel.ChildAdded:Connect(function(child)
+                if child.Name == "HumanoidRootPart" and child:IsA("BasePart") then
+                    bindRoot(child)
+                end
+            end))
+        end
+    end
+
+    local function watchCombatFxHost(host)
+        if not host then
+            return
+        end
+
+        local function bindAttachment(att)
+            if not (att and att:IsA("Attachment")) then
+                return
+            end
+            local cat = nil
+            if att.Name:match("^Gun%d+$") then
+                cat = "gunshot"
+            elseif att.Name:match("^Snd%d+$") then
+                cat = "world"
+            else
+                return
+            end
+
+            for _, child in ipairs(att:GetChildren()) do
+                if child:IsA("Sound") then
+                    hookSoundInstance(child, cat, nil)
+                end
+            end
+            addWatcherConn(att.ChildAdded:Connect(function(child)
+                if child:IsA("Sound") then
+                    hookSoundInstance(child, cat, nil)
+                end
+            end))
+        end
+
+        for _, child in ipairs(host:GetChildren()) do
+            bindAttachment(child)
+        end
+        addWatcherConn(host.ChildAdded:Connect(bindAttachment))
+    end
+
+    local function watchAudioAnchor(anchor)
+        if not anchor then
+            return
+        end
+
+        local function bindAttachment(att)
+            if not (att and att:IsA("Attachment")) then
+                return
+            end
+            for _, child in ipairs(att:GetChildren()) do
+                if child:IsA("Sound") then
+                    hookSoundInstance(child, "world", nil)
+                end
+            end
+            addWatcherConn(att.ChildAdded:Connect(function(child)
+                if child:IsA("Sound") then
+                    hookSoundInstance(child, "world", nil)
+                end
+            end))
+        end
+
+        for _, child in ipairs(anchor:GetChildren()) do
+            bindAttachment(child)
+        end
+        addWatcherConn(anchor.ChildAdded:Connect(bindAttachment))
+    end
+
+    local function watchVehiclesFolder(vehicles)
+        if not vehicles then
+            return
+        end
+        for _, desc in ipairs(vehicles:GetDescendants()) do
+            if desc:IsA("Sound") then
+                hookSoundInstance(desc, "world", nil)
+            end
+        end
+        addWatcherConn(vehicles.DescendantAdded:Connect(function(desc)
+            if desc:IsA("Sound") then
+                hookSoundInstance(desc, "world", nil)
+            end
+        end))
+    end
+
+    local function installWorldWatchers()
+        -- 1. workspace.Live (Enemy & Teammate Footsteps / Jump / Land / Parachute)
+        local live = Workspace:FindFirstChild("Live")
+        if live then
+            for _, child in ipairs(live:GetChildren()) do
+                watchCharacterFootsteps(child)
+            end
+            addWatcherConn(live.ChildAdded:Connect(watchCharacterFootsteps))
+        end
+
+        -- 2. workspace.FX.CombatFxHost (Gun1..Gun14 gunshots + Snd1..Snd32 impacts/whizzes/explosions)
+        local fx = Workspace:FindFirstChild("FX")
+        if fx then
+            local combatHost = fx:FindFirstChild("CombatFxHost")
+            if combatHost then
+                watchCombatFxHost(combatHost)
+            end
+            addWatcherConn(fx.ChildAdded:Connect(function(child)
+                if child.Name == "CombatFxHost" then
+                    watchCombatFxHost(child)
+                end
+            end))
+        end
+
+        -- 3. workspace.AudioEmitters.AudioAnchor (AudioClientService.playAt world SFX)
+        local audioEmitters = Workspace:FindFirstChild("AudioEmitters")
+        if audioEmitters then
+            local anchor = audioEmitters:FindFirstChild("AudioAnchor")
+            if anchor then
+                watchAudioAnchor(anchor)
+            end
+            addWatcherConn(audioEmitters.ChildAdded:Connect(function(child)
+                if child.Name == "AudioAnchor" then
+                    watchAudioAnchor(child)
+                end
+            end))
+        end
+
+        -- 4. workspace.Vehicles (3D vehicle engine / horn / crash spatialization)
+        local vehicles = Workspace:FindFirstChild("Vehicles")
+        if vehicles then
+            watchVehiclesFolder(vehicles)
+        end
+
+        -- Watch for top-level folders spawning later during match load
+        addWatcherConn(Workspace.ChildAdded:Connect(function(child)
+            if child.Name == "Live" then
+                for _, c in ipairs(child:GetChildren()) do
+                    watchCharacterFootsteps(c)
+                end
+                addWatcherConn(child.ChildAdded:Connect(watchCharacterFootsteps))
+            elseif child.Name == "FX" then
+                local ch = child:FindFirstChild("CombatFxHost")
+                if ch then
+                    watchCombatFxHost(ch)
+                end
+                addWatcherConn(child.ChildAdded:Connect(function(sub)
+                    if sub.Name == "CombatFxHost" then
+                        watchCombatFxHost(sub)
+                    end
+                end))
+            elseif child.Name == "AudioEmitters" then
+                local anc = child:FindFirstChild("AudioAnchor")
+                if anc then
+                    watchAudioAnchor(anc)
+                end
+                addWatcherConn(child.ChildAdded:Connect(function(sub)
+                    if sub.Name == "AudioAnchor" then
+                        watchAudioAnchor(sub)
+                    end
+                end))
+            elseif child.Name == "Vehicles" then
+                watchVehiclesFolder(child)
+            end
+        end))
+
+        -- Re-sync listener on respawn
+        addWatcherConn(LocalPlayer.CharacterAdded:Connect(function()
+            task.defer(function()
+                if cfg.enabled then
+                    syncLegacyListener(true)
+                end
+            end)
+        end))
+    end
+
+    local function stepSpatialAudio(dt)
+        if not cfg.enabled then
+            return
+        end
+
+        local now = os.clock()
+        local listenerCF = getListenerCFrame()
+        local listenerPos = listenerCF.Position
+
+        -- Update modern HRTF AudioListener every single frame at display refresh rate
+        if st.audioApiReady and st.listenerAtt and st.listenerAtt.Parent then
+            st.listenerAtt.WorldCFrame = listenerCF
+        end
+        syncLegacyListener(false)
+
+        local smoothAlpha = 1 - math.exp(-math.min(dt, 0.1) * 14)
+
+        -- Step 1: Update active HRTF Audio API voices
+        if st.audioApiReady then
+            for i = 1, #st.voices do
+                local v = st.voices[i]
+                if v.active then
+                    local ap = v.player
+                    local finished = false
+
+                    if now >= v.hardEndClock then
+                        finished = true
+                    elseif v.stopAtTimePos ~= nil then
+                        local okTp, tp = pcall(function()
+                            return ap.TimePosition
+                        end)
+                        if okTp and type(tp) == "number" then
+                            if not v.seekApplied and v.startPos > 0.005 then
+                                local okReady, ready = pcall(function()
+                                    return ap.IsReady
+                                end)
+                                if okReady and ready then
+                                    if tp < v.startPos - 0.05 then
+                                        pcall(function()
+                                            ap.TimePosition = v.startPos
+                                        end)
+                                    end
+                                    v.seekApplied = true
+                                end
+                            elseif tp >= v.stopAtTimePos then
+                                finished = true
+                            end
+                        end
+                    elseif not v.isTest then
+                        local okPlaying, isPlaying = pcall(function()
+                            return ap.IsPlaying
+                        end)
+                        if okPlaying and not isPlaying and (now - v.startedAt) > 0.08 then
+                            finished = true
+                        end
+                    end
+
+                    if finished then
+                        releaseVoice(v)
+                    else
+                        if v.followPart and v.followPart.Parent then
+                            v.worldPos = v.followPart.Position
+                            v.att.WorldPosition = v.worldPos
+                        elseif v.isTest then
+                            v.att.WorldPosition = v.worldPos
+                        end
+
+                        if cfg.liveOcclusion and not v.isTest and now >= v.nextOccAt then
+                            v.nextOccAt = now + CONST.OCC_INTERVAL
+                            v.occTarget = computeOcclusion(listenerPos, v.worldPos)
+                        elseif not cfg.liveOcclusion or v.isTest then
+                            v.occTarget = 0
+                        end
+                        v.occSmooth = v.occSmooth + (v.occTarget - v.occSmooth) * smoothAlpha
+
+                        local lowG, midG, highG, occVol = computeSpatialEQ(
+                            listenerCF,
+                            v.worldPos,
+                            v.rollOffMin,
+                            v.rollOffMax,
+                            v.occSmooth,
+                            true
+                        )
+                        v.eq.LowGain = lowG
+                        v.eq.MidGain = midG
+                        v.eq.HighGain = highG
+
+                        if not v.isTest then
+                            local grpGain = getSoundGroupChainGain(v.groupRef)
+                            local catGain = getCategoryGain(v.cat, v.isTeammate)
+                            ap.Volume = math.clamp(v.baseVol * grpGain * catGain * occVol, 0, 6)
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Step 2: Update active Enhanced Legacy sounds (also handles looping vehicle engines)
+        for sound, entry in pairs(st.legacyTracked) do
+            if not (sound and sound.Parent) then
+                st.legacyTracked[sound] = nil
+            elseif not sound.IsPlaying then
+                local eq = sound:FindFirstChild(CONST.EQ_NAME)
+                if eq and eq:IsA("EqualizerSoundEffect") then
+                    eq.LowGain = 0
+                    eq.MidGain = 0
+                    eq.HighGain = 0
+                end
+                if not sound.Looped then
+                    st.legacyTracked[sound] = nil
+                end
+            else
+                local srcPos = resolveSoundWorldPos(sound, entry.charModel, entry.footSide)
+                if srcPos then
+                    if cfg.liveOcclusion and now >= entry.nextOccAt then
+                        entry.nextOccAt = now + CONST.OCC_INTERVAL
+                        entry.occTarget = computeOcclusion(listenerPos, srcPos)
+                    elseif not cfg.liveOcclusion then
+                        entry.occTarget = 0
+                    end
+                    entry.occSmooth = entry.occSmooth + (entry.occTarget - entry.occSmooth) * smoothAlpha
+
+                    local lowG, midG, highG, occVol = computeSpatialEQ(
+                        listenerCF,
+                        srcPos,
+                        sound.RollOffMinDistance,
+                        sound.RollOffMaxDistance,
+                        entry.occSmooth,
+                        false
+                    )
+                    local eq = ensureLegacySpatialEQ(sound)
+                    eq.LowGain = lowG
+                    eq.MidGain = midG
+                    eq.HighGain = highG
+                    if entry.baseVol ~= nil and not sound.Looped then
+                        local catGain = getCategoryGain(entry.cat, entry.isTeammate)
+                        pcall(function()
+                            sound.Volume = math.clamp(entry.baseVol * catGain * occVol, 0, 6)
+                        end)
+                    end
+                end
+            end
+        end
+    end
+
+    local function stopSpatialEngine()
+        st.testToken = st.testToken + 1
+        pcall(function()
+            RunService:UnbindFromRenderStep(CONST.RENDER_STEP_NAME)
+        end)
+
+        for i = 1, #st.watcherConns do
+            pcall(function()
+                st.watcherConns[i]:Disconnect()
+            end)
+        end
+        table.clear(st.watcherConns)
+
+        for sound, rec in pairs(st.hookedSounds) do
+            if rec.connPlayed then
+                pcall(function()
+                    rec.connPlayed:Disconnect()
+                end)
+            end
+            if rec.connAncestry then
+                pcall(function()
+                    rec.connAncestry:Disconnect()
+                end)
+            end
+            if sound and sound.Parent then
+                local eq = sound:FindFirstChild(CONST.EQ_NAME)
+                if eq then
+                    pcall(function()
+                        eq:Destroy()
+                    end)
+                end
+            end
+        end
+        table.clear(st.hookedSounds)
+
+        for sound, entry in pairs(st.legacyTracked) do
+            if sound and sound.Parent then
+                local eq = sound:FindFirstChild(CONST.EQ_NAME)
+                if eq then
+                    pcall(function()
+                        eq:Destroy()
+                    end)
+                end
+                if entry.savedRollOffMode ~= nil then
+                    pcall(function()
+                        sound.RollOffMode = entry.savedRollOffMode
+                    end)
+                end
+                if entry.savedRollOffMin ~= nil then
+                    pcall(function()
+                        sound.RollOffMinDistance = entry.savedRollOffMin
+                    end)
+                end
+                if entry.savedRollOffMax ~= nil then
+                    pcall(function()
+                        sound.RollOffMaxDistance = entry.savedRollOffMax
+                    end)
+                end
+            end
+        end
+        table.clear(st.legacyTracked)
+
+        for i = 1, #st.voices do
+            local v = st.voices[i]
+            if v and v.active and v.srcSound and v.srcSound.Parent and v.baseVol and v.baseVol > 0 then
+                pcall(function()
+                    v.srcSound.Volume = v.baseVol
+                end)
+            end
+        end
+
+        destroyAudioApiRig()
+        applyFootstepConfigPatch()
+        applySoundServiceSettings()
+
+        -- Restore SoundGroup volumes
+        if orig.saved then
+            local grpMine = getSoundGroupByPath("Master", "Effects", "Footsteps", "FootstepsMine")
+            local grpTeam = getSoundGroupByPath("Master", "Effects", "Footsteps", "FootstepsTeam")
+            if grpMine and orig.groupVolumes.Mine ~= nil then
+                grpMine.Volume = orig.groupVolumes.Mine
+            end
+            if grpTeam and orig.groupVolumes.Team ~= nil then
+                grpTeam.Volume = orig.groupVolumes.Team
+            end
+        end
+
+        -- Restore Dropzone's default listener (Head ObjectPosition if alive, else Camera)
+        local localChar = resolveLocalCharacter()
+        local head = localChar and localChar:FindFirstChild("Head")
+        pcall(function()
+            if head and head:IsA("BasePart") then
+                SoundService:SetListener(Enum.ListenerType.ObjectPosition, head)
+            else
+                SoundService:SetListener(Enum.ListenerType.Camera)
+            end
+        end)
+    end
+
+    local function startSpatialEngine()
+        stopSpatialEngine()
+        saveOriginals()
+        applySoundServiceSettings()
+        applyFootstepConfigPatch()
+        applySoundGroupMix()
+        syncLegacyListener(true)
+
+        local usingHrtf = false
+        if cfg.engine == "HRTF 360 (Audio API)" then
+            usingHrtf = ensureAudioApiRig()
+            if not usingHrtf then
+                cfg.engine = "Enhanced Legacy (3D EQ)"
+                applyFootstepConfigPatch()
+            end
+        end
+
+        installWorldWatchers()
+
+        pcall(function()
+            RunService:BindToRenderStep(CONST.RENDER_STEP_NAME, Enum.RenderPriority.Camera.Value + 5, function(dt)
+                pcall(stepSpatialAudio, dt)
+            end)
+        end)
+
+        return usingHrtf
+    end
+
+    local function runOrbitTest()
+        if not cfg.enabled then
+            mountNotify({
+                Title = "3D Spatial Audio",
+                Content = "Enable '3D Spatial Audio' first to run the 360° orbit test.",
+            })
+            return
+        end
+
+        st.testToken = st.testToken + 1
+        local token = st.testToken
+        local useHrtf = (cfg.engine == "HRTF 360 (Audio API)") and ensureAudioApiRig()
+
+        mountNotify({
+            Title = "360° Audio Test",
+            Content = "Orbiting footsteps: Front → Right → Behind → Left → Above → Below (" .. (useHrtf and "HRTF 360" or "Enhanced Legacy") .. ")",
+            Duration = 5,
+        })
+
+        task.spawn(function()
+            -- 12 steps: 8 around full 360 horizontal circle + 2 above + 2 below
+            local waypoints = {
+                { angle = 0, elev = 0 },
+                { angle = 45, elev = 0 },
+                { angle = 90, elev = 0 },
+                { angle = 135, elev = 0 },
+                { angle = 180, elev = 0 },
+                { angle = 225, elev = 0 },
+                { angle = 270, elev = 0 },
+                { angle = 315, elev = 0 },
+                { angle = 0, elev = 12 },
+                { angle = 90, elev = 12 },
+                { angle = 0, elev = -12 },
+                { angle = 270, elev = -12 },
+            }
+
+            local testHost = nil
+            local testAtt = nil
+            local testSound = nil
+            if not useHrtf then
+                testHost = Instance.new("Part")
+                testHost.Name = "SempatAudioTestHost"
+                testHost.Anchored = true
+                testHost.CanCollide = false
+                testHost.CanQuery = false
+                testHost.CanTouch = false
+                testHost.Transparency = 1
+                testHost.Size = Vector3.new(0.2, 0.2, 0.2)
+                testHost.Parent = Workspace:FindFirstChild("AudioEmitters") or Workspace
+                testAtt = Instance.new("Attachment")
+                testAtt.Parent = testHost
+                testSound = Instance.new("Sound")
+                testSound.SoundId = CONST.DEFAULT_TEST_SOUND_ID
+                testSound.PlaybackRegionsEnabled = true
+                testSound.PlaybackRegion = NumberRange.new(0, 0.375)
+                testSound.RollOffMode = Enum.RollOffMode.InverseTapered
+                testSound.RollOffMinDistance = cfg.footstepMinDist
+                testSound.RollOffMaxDistance = 80
+                testSound.Volume = 1.2 * cfg.masterGain
+                testSound.Parent = testAtt
+            end
+
+            local radius = 12
+            for idx = 1, #waypoints do
+                if token ~= st.testToken or not cfg.enabled then
+                    break
+                end
+                local wp = waypoints[idx]
+                local lcf = getListenerCFrame()
+                local rad = math.rad(wp.angle)
+                local offset = (lcf.LookVector * math.cos(rad) + lcf.RightVector * math.sin(rad)) * radius
+                    + Vector3.new(0, wp.elev, 0)
+                local pos = lcf.Position + offset
+
+                if useHrtf then
+                    local voice = allocateVoice(CONST.DEFAULT_TEST_SOUND_ID)
+                    if voice then
+                        local lowG, midG, highG = computeSpatialEQ(lcf, pos, cfg.footstepMinDist, 80, 0, true)
+                        pcall(function()
+                            voice.att.WorldPosition = pos
+                            local ap = voice.player
+                            ap:Stop()
+                            if voice.lastAsset ~= CONST.DEFAULT_TEST_SOUND_ID then
+                                ap[st.assetPropName] = CONST.DEFAULT_TEST_SOUND_ID
+                                voice.lastAsset = CONST.DEFAULT_TEST_SOUND_ID
+                            end
+                            ap.Looping = false
+                            ap.PlaybackSpeed = 1
+                            if st.hasPlaybackRegion then
+                                pcall(function()
+                                    ap.PlaybackRegion = NumberRange.new(0, 0.375)
+                                end)
+                            end
+                            ap.TimePosition = 0
+                            ap.Volume = math.clamp(1.25 * cfg.masterGain, 0, 5)
+                            voice.eq.LowGain = lowG
+                            voice.eq.MidGain = midG
+                            voice.eq.HighGain = highG
+                            voice.emitter:SetDistanceAttenuation(buildDistanceCurve(cfg.footstepMinDist, 80))
+                            voice.lastMinDist = cfg.footstepMinDist
+                            voice.lastMaxDist = 80
+                            ap:Play()
+                        end)
+                        local now = os.clock()
+                        voice.active = true
+                        voice.isTest = true
+                        voice.worldPos = pos
+                        voice.startPos = 0
+                        voice.seekApplied = true
+                        voice.stopAtTimePos = 0.375
+                        voice.startedAt = now
+                        voice.hardEndClock = now + 0.42
+                        voice.rollOffMin = cfg.footstepMinDist
+                        voice.rollOffMax = 80
+                        voice.occSmooth = 0
+                        voice.occTarget = 0
+                    end
+                elseif testAtt and testSound then
+                    testAtt.WorldPosition = pos
+                    local lowG, midG, highG = computeSpatialEQ(lcf, pos, cfg.footstepMinDist, 80, 0, false)
+                    local eq = ensureLegacySpatialEQ(testSound)
+                    eq.LowGain = lowG
+                    eq.MidGain = midG
+                    eq.HighGain = highG
+                    testSound:Stop()
+                    testSound.TimePosition = 0
+                    testSound.Volume = math.clamp(1.2 * cfg.masterGain, 0, 5)
+                    testSound:Play()
+                end
+
+                task.wait(0.36)
+            end
+
+            if testHost then
+                task.delay(0.5, function()
+                    pcall(function()
+                        testHost:Destroy()
+                    end)
+                end)
+            end
+        end)
+    end
+
+    -- ====================================================================
+    --                        AUDIO TAB UI
+    -- ====================================================================
+    AudioTab:CreateSection("3D Spatial Audio")
+
+    AudioTab:CreateToggle({
+        Name = "Enable 3D Spatial Audio",
+        Flag = "dropzone_audio_enabled",
+        CurrentValue = false,
+        Callback = function(enabled)
+            cfg.enabled = enabled == true
+            if cfg.enabled then
+                local usingHrtf = startSpatialEngine()
+                mountNotify({
+                    Title = "3D Spatial Audio",
+                    Content = usingHrtf
+                        and "Enabled (HRTF 360 Audio API: Footsteps, Gunshots & World SFX)"
+                        or "Enabled (Enhanced Legacy 3D EQ: Footsteps, Gunshots & World SFX)",
+                })
+            else
+                stopSpatialEngine()
+                mountNotify({
+                    Title = "3D Spatial Audio",
+                    Content = "Disabled — restored default Dropzone audio",
+                })
+            end
+        end,
+    })
+
+    AudioTab:CreateDropdown({
+        Name = "Spatial Engine",
+        Flag = "dropzone_audio_engine",
+        Options = { "HRTF 360 (Audio API)", "Enhanced Legacy (3D EQ)" },
+        CurrentOption = { cfg.engine },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" and picked ~= cfg.engine then
+                cfg.engine = picked
+                if cfg.enabled then
+                    startSpatialEngine()
+                end
+            end
+        end,
+    })
+
+    AudioTab:CreateDropdown({
+        Name = "Listener Mode",
+        Flag = "dropzone_audio_listener_mode",
+        Options = { "Head + Camera Look", "Camera", "Character Head" },
+        CurrentOption = { cfg.listenerMode },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" then
+                cfg.listenerMode = picked
+                if cfg.enabled then
+                    syncLegacyListener(true)
+                end
+            end
+        end,
+    })
+
+    AudioTab:CreateToggle({
+        Name = "Acoustic Simulation (Experimental)",
+        Flag = "dropzone_audio_acoustic_sim",
+        CurrentValue = cfg.acousticSim,
+        Callback = function(enabled)
+            cfg.acousticSim = enabled == true
+            if cfg.enabled then
+                applySoundServiceSettings()
+            end
+        end,
+    })
+
+    AudioTab:CreateSection("Sound Sources")
+
+    AudioTab:CreateToggle({
+        Name = "Enhance Footsteps (Point + Floor 3D)",
+        Flag = "dropzone_audio_footsteps",
+        CurrentValue = cfg.footsteps,
+        Callback = function(enabled)
+            cfg.footsteps = enabled == true
+            if cfg.enabled then
+                applyFootstepConfigPatch()
+            end
+        end,
+    })
+
+    AudioTab:CreateToggle({
+        Name = "Enhance Gunshots (Near & Distant 360°)",
+        Flag = "dropzone_audio_gunshots",
+        CurrentValue = cfg.gunshots,
+        Callback = function(enabled)
+            cfg.gunshots = enabled == true
+        end,
+    })
+
+    AudioTab:CreateToggle({
+        Name = "Enhance World & Combat SFX",
+        Flag = "dropzone_audio_world_sfx",
+        CurrentValue = cfg.worldSfx,
+        Callback = function(enabled)
+            cfg.worldSfx = enabled == true
+        end,
+    })
+
+    AudioTab:CreateSection("360° Realism & Cueing")
+
+    AudioTab:CreateToggle({
+        Name = "Front / Behind Pinna Cueing",
+        Flag = "dropzone_audio_front_back",
+        CurrentValue = cfg.frontBackCue,
+        Callback = function(enabled)
+            cfg.frontBackCue = enabled == true
+            updateListenerAngleCurve()
+        end,
+    })
+
+    AudioTab:CreateToggle({
+        Name = "Above / Below Floor Cueing",
+        Flag = "dropzone_audio_elevation",
+        CurrentValue = cfg.elevationCue,
+        Callback = function(enabled)
+            cfg.elevationCue = enabled == true
+        end,
+    })
+
+    AudioTab:CreateToggle({
+        Name = "Live Smooth Wall Occlusion",
+        Flag = "dropzone_audio_occlusion",
+        CurrentValue = cfg.liveOcclusion,
+        Callback = function(enabled)
+            cfg.liveOcclusion = enabled == true
+        end,
+    })
+
+    AudioTab:CreateToggle({
+        Name = "Distance Air Absorption",
+        Flag = "dropzone_audio_air_absorption",
+        CurrentValue = cfg.airAbsorption,
+        Callback = function(enabled)
+            cfg.airAbsorption = enabled == true
+            if cfg.enabled then
+                applyFootstepConfigPatch()
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "360° Cue Strength",
+        Flag = "dropzone_audio_cue_strength",
+        Range = { 0, 2 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.cueStrength,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.cueStrength = math.clamp(parsed, 0, 2)
+                updateListenerAngleCurve()
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "Footstep Min Distance",
+        Flag = "dropzone_audio_footstep_min_dist",
+        Range = { 1, 12 },
+        Increment = 0.5,
+        Suffix = " st",
+        CurrentValue = cfg.footstepMinDist,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.footstepMinDist = math.clamp(parsed, 1, 12)
+                if cfg.enabled then
+                    applyFootstepConfigPatch()
+                end
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "Footstep Range Scale",
+        Flag = "dropzone_audio_footstep_range_scale",
+        Range = { 0.5, 2.0 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.footstepRangeScale,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.footstepRangeScale = math.clamp(parsed, 0.5, 2.0)
+            end
+        end,
+    })
+
+    AudioTab:CreateSection("Mix & Clarity")
+
+    AudioTab:CreateSlider({
+        Name = "Master Spatial Gain",
+        Flag = "dropzone_audio_master_gain",
+        Range = { 0.25, 2.5 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.masterGain,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.masterGain = math.clamp(parsed, 0.25, 2.5)
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "Enemy Footsteps Boost",
+        Flag = "dropzone_audio_enemy_footstep_gain",
+        Range = { 0.5, 3.0 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.enemyFootstepGain,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.enemyFootstepGain = math.clamp(parsed, 0.5, 3.0)
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "Team Footsteps Volume",
+        Flag = "dropzone_audio_team_footstep_gain",
+        Range = { 0, 1.5 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.teamFootstepGain,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.teamFootstepGain = math.clamp(parsed, 0, 1.5)
+                applySoundGroupMix()
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "Own Footsteps Volume",
+        Flag = "dropzone_audio_own_footstep_gain",
+        Range = { 0, 1.5 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.ownFootstepGain,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.ownFootstepGain = math.clamp(parsed, 0, 1.5)
+                applySoundGroupMix()
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "Gunshots Gain",
+        Flag = "dropzone_audio_gunshot_gain",
+        Range = { 0.25, 2.0 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.gunshotGain,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.gunshotGain = math.clamp(parsed, 0.25, 2.0)
+            end
+        end,
+    })
+
+    AudioTab:CreateSlider({
+        Name = "World & Combat SFX Gain",
+        Flag = "dropzone_audio_world_gain",
+        Range = { 0.25, 2.0 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = cfg.worldGain,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.worldGain = math.clamp(parsed, 0.25, 2.0)
+            end
+        end,
+    })
+
+    AudioTab:CreateSection("Diagnostics")
+
+    AudioTab:CreateButton({
+        Name = "Test 360° Orbit Sound",
+        Callback = function()
+            runOrbitTest()
+        end,
+    })
+end
+createAudioTab()
+
 -- */  Teleport Tab  /* --
 createTeleportTab(Window, mountNotify, { flagsPrefix = "dropzone", tabIcon = "map-pin" })
 
