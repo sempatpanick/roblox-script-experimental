@@ -2242,13 +2242,32 @@ local function createSoundTab()
         return nil
     end
 
-    local function updateFootstep(sound, state)
-        local root = footstepRoot(sound)
-        local group = sound.SoundGroup
+    local function isEnemyFootstep(root, group)
         local master = SoundService:FindFirstChild("Master")
         local effects = master and master:FindFirstChild("Effects")
-        local isEnemyStep = root and effects and group and group == effects:FindFirstChild("Footsteps")
-        if not isEnemyStep then
+        if not (root and effects and group and group == effects:FindFirstChild("Footsteps")) then
+            return false
+        end
+
+        -- The game can fall back to the shared Footsteps group when a relation-specific group is missing.
+        local character = root.Parent
+        local localCharacter = resolveLocalCharacter()
+        if not localCharacter or character == localCharacter or character:GetAttribute("UserId") == LocalPlayer.UserId then
+            return false
+        end
+        local localTeamId = localCharacter:GetAttribute("TeamId")
+        local sourceTeamId = character:GetAttribute("TeamId")
+        if localTeamId ~= nil and sourceTeamId ~= nil then
+            return sourceTeamId ~= localTeamId
+        end
+
+        local player = Players:GetPlayerFromCharacter(character)
+        return not player or not isDropzoneTeammatePlayer(player, character)
+    end
+
+    local function updateFootstep(sound, state)
+        local root = footstepRoot(sound)
+        if not isEnemyFootstep(root, sound.SoundGroup) then
             if state.equalizer then
                 state.equalizer.Enabled = false
             end
