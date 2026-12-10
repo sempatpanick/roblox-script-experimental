@@ -2225,12 +2225,14 @@ createMainTab()
 -- */  Audio Tab  /* --
 local function createAudioTab()
     local SoundService = cloneref(game:GetService("SoundService"))
+    local ContentProvider = cloneref(game:GetService("ContentProvider"))
     local AudioTab = Window:CreateTab("Audio", "headphones")
 
     local CONST = {
         RENDER_STEP_NAME = "SempatDropzoneSpatialAudio",
         HOST_NAME = "SempatSpatialAudioHost",
         EQ_NAME = "SempatSpatialEQ",
+        INTERACTION_GROUP = "SempatSpatial",
         POOL_SIZE = 36,
         UNITS_STUDS_PER_METER = 1 / 0.36,
         OCC_INTERVAL = 0.06,
@@ -2591,6 +2593,78 @@ local function createAudioTab()
         return curve
     end
 
+    local function applyEmitterDistanceCurve(emitter, minDist, maxDist)
+        pcall(function()
+            emitter.DistanceAttenuationMode = Enum.DistanceAttenuationMode.Custom
+        end)
+        pcall(function()
+            emitter:SetDistanceAttenuation(buildDistanceCurve(minDist, maxDist))
+        end)
+    end
+
+    local function setAudioPlayerAsset(ap, assetId)
+        local ok = pcall(function()
+            ap[st.assetPropName] = assetId
+        end)
+        if not ok and st.assetPropName == "Asset" then
+            ok = pcall(function()
+                ap.AssetId = assetId
+            end)
+            if ok then
+                st.assetPropName = "AssetId"
+            end
+        end
+        return ok
+    end
+
+    local function isAudioPlayerReady(ap)
+        local ok, ready = pcall(function()
+            return ap.IsReady == true
+        end)
+        if ok then
+            return ready
+        end
+        return true
+    end
+
+    local function prewarmFootstepVoices()
+        if not st.audioApiReady then
+            return
+        end
+        local fsCfg = resolveFootstepConfig()
+        if not (fsCfg and type(fsCfg.Sounds) == "table") then
+            return
+        end
+        local priority = {
+            "Concrete",
+            "Grass",
+            "Asphalt",
+            "Wood",
+            "Metal",
+            "Sand",
+            "Pavement",
+            "Carpet",
+            "Slate",
+            "Marble",
+            "Plaster",
+            "Water",
+        }
+        local idx = 1
+        for _, matName in ipairs(priority) do
+            local entry = fsCfg.Sounds[matName]
+            if entry and entry.id and st.voices[idx] then
+                local assetId = "rbxassetid://" .. tostring(entry.id)
+                local v = st.voices[idx]
+                if not v.active and v.lastAsset == "" then
+                    if setAudioPlayerAsset(v.player, assetId) then
+                        v.lastAsset = assetId
+                    end
+                end
+                idx = idx + 1
+            end
+        end
+    end
+
     local function destroyAudioApiRig()
         for i = 1, #st.voices do
             local v = st.voices[i]
@@ -2704,14 +2778,20 @@ local function createAudioTab()
             local listener = Instance.new("AudioListener")
             listener.Name = "SpatialListener"
             pcall(function()
+                listener.AudioInteractionGroup = CONST.INTERACTION_GROUP
+            end)
+            pcall(function()
                 listener.AcousticSimulationEnabled = cfg.acousticSim == true
             end)
             listener.Parent = listenerAtt
             st.listener = listener
 
             local deviceOutput = Instance.new("AudioDeviceOutput")
-            deviceOutput.Name = "SpatialOutput"
-            deviceOutput.Parent = listener
+            deviceOutput.Name = "SempatSpatialOutput"
+            pcall(function()
+                deviceOutput.Player = LocalPlayer
+            end)
+            deviceOutput.Parent = SoundService
             st.deviceOutput = deviceOutput
 
             local lWire = Instance.new("Wire")
@@ -2731,6 +2811,9 @@ local function createAudioTab()
 
                 local player = Instance.new("AudioPlayer")
                 player.Name = "VoicePlayer_" .. tostring(i)
+                pcall(function()
+                    player.AutoLoad = true
+                end)
                 player.Volume = 0
                 player.Looping = false
                 player.Parent = att
@@ -2744,6 +2827,9 @@ local function createAudioTab()
 
                 local emitter = Instance.new("AudioEmitter")
                 emitter.Name = "VoiceEmitter_" .. tostring(i)
+                pcall(function()
+                    emitter.AudioInteractionGroup = CONST.INTERACTION_GROUP
+                end)
                 pcall(function()
                     emitter.AcousticSimulationEnabled = cfg.acousticSim == true
                 end)
@@ -2799,6 +2885,7 @@ local function createAudioTab()
         end
 
         st.audioApiReady = true
+        task.defer(prewarmFootstepVoices)
         return true
     end
 
@@ -3049,7 +3136,7 @@ local function createAudioTab()
         -- 1. Prefer an inactive voice already loaded with the same AssetId (instant zero-load playback)
         for i = 1, #st.voices do
             local v = st.voices[i]
-            if not v.active and v.lastAsset == assetId then
+            if not v.active and v ~= st.testVoice and v.lastAsset == assetId then
                 return v
             end
         end
@@ -3057,7 +3144,7 @@ local function createAudioTab()
         for i = 1, #st.voices do
             st.voiceCursor = (st.voiceCursor % #st.voices) + 1
             local v = st.voices[st.voiceCursor]
-            if not v.active then
+            if not v.active and v ~= st.testVoice then
                 return v
             end
         end
@@ -3066,7 +3153,7 @@ local function createAudioTab()
         local oldestTime = math.huge
         for i = 1, #st.voices do
             local v = st.voices[i]
-            if not v.isTest and v.startedAt < oldestTime then
+            if not v.isTest and v ~= st.testVoice and v.startedAt < oldestTime then
                 oldestTime = v.startedAt
                 oldest = v
             end
@@ -3162,29 +3249,26 @@ local function createAudioTab()
         local catGain = getCategoryGain(cat, isTeammate)
         local finalVol = math.clamp(rawVol * groupGain * catGain * occVol, 0, 6)
 
+        local ap = voice.player
+        if voice.lastAsset ~= soundId then
+            if setAudioPlayerAsset(ap, soundId) then
+                voice.lastAsset = soundId
+            else
+                return false
+            end
+        end
+
+        -- If this AudioPlayer hasn't finished buffering the asset yet, let legacy Sound play this once
+        -- while AutoLoad finishes in the background so the very next step/shot plays instantly via HRTF.
+        if not isAudioPlayerReady(ap) then
+            return false
+        end
+
         local okPlay = pcall(function()
             voice.att.WorldPosition = worldPos
-
-            local ap = voice.player
             ap:Stop()
-            if voice.lastAsset ~= soundId then
-                ap[st.assetPropName] = soundId
-                voice.lastAsset = soundId
-            end
-
             ap.Looping = false
             ap.PlaybackSpeed = speed
-            if st.hasPlaybackRegion then
-                if regionEnabled and regionMax > regionMin then
-                    pcall(function()
-                        ap.PlaybackRegion = NumberRange.new(regionMin, regionMax)
-                    end)
-                else
-                    pcall(function()
-                        ap.PlaybackRegion = NumberRange.new(0, 600)
-                    end)
-                end
-            end
             ap.TimePosition = startPos
             ap.Volume = finalVol
 
@@ -3193,7 +3277,7 @@ local function createAudioTab()
             voice.eq.HighGain = highG
 
             if math.abs(voice.lastMinDist - minDist) > 0.25 or math.abs(voice.lastMaxDist - maxDist) > 1.0 then
-                voice.emitter:SetDistanceAttenuation(buildDistanceCurve(minDist, maxDist))
+                applyEmitterDistanceCurve(voice.emitter, minDist, maxDist)
                 voice.lastMinDist = minDist
                 voice.lastMaxDist = maxDist
             end
@@ -3893,26 +3977,90 @@ local function createAudioTab()
     end
 
     local function runOrbitTest()
-        if not cfg.enabled then
-            mountNotify({
-                Title = "3D Spatial Audio",
-                Content = "Enable '3D Spatial Audio' first to run the 360° orbit test.",
-            })
-            return
-        end
-
         st.testToken = st.testToken + 1
         local token = st.testToken
-        local useHrtf = (cfg.engine == "HRTF 360 (Audio API)") and ensureAudioApiRig()
+        local engineWasOff = not cfg.enabled
+
+        local testSoundId = CONST.DEFAULT_TEST_SOUND_ID
+        local fsCfg = resolveFootstepConfig()
+        if fsCfg and type(fsCfg.Sounds) == "table" and fsCfg.Sounds.Concrete and fsCfg.Sounds.Concrete.id then
+            testSoundId = "rbxassetid://" .. tostring(fsCfg.Sounds.Concrete.id)
+        end
+
+        local wantHrtf = (cfg.engine == "HRTF 360 (Audio API)")
+        local useHrtf = wantHrtf and ensureAudioApiRig()
 
         mountNotify({
             Title = "360° Audio Test",
-            Content = "Orbiting footsteps: Front → Right → Behind → Left → Above → Below (" .. (useHrtf and "HRTF 360" or "Enhanced Legacy") .. ")",
-            Duration = 5,
+            Content = "Preparing orbit test (" .. (useHrtf and "HRTF 360" or "Enhanced Legacy") .. ")...",
+            Duration = 3,
         })
 
         task.spawn(function()
-            -- 12 steps: 8 around full 360 horizontal circle + 2 above + 2 below
+            -- Preload test asset first so first step is never silent
+            local preloadProbe = Instance.new("Sound")
+            preloadProbe.SoundId = testSoundId
+            pcall(function()
+                ContentProvider:PreloadAsync({ preloadProbe })
+            end)
+            pcall(function()
+                preloadProbe:Destroy()
+            end)
+
+            if token ~= st.testToken then
+                return
+            end
+
+            local testVoice = nil
+            if useHrtf then
+                testVoice = allocateVoice(testSoundId)
+                if testVoice then
+                    st.testVoice = testVoice
+                    testVoice.isTest = true
+                    testVoice.active = true
+                    testVoice.startedAt = os.clock()
+                    testVoice.hardEndClock = os.clock() + 12
+                    local ap = testVoice.player
+                    if testVoice.lastAsset ~= testSoundId then
+                        if setAudioPlayerAsset(ap, testSoundId) then
+                            testVoice.lastAsset = testSoundId
+                        end
+                    end
+
+                    local waitStart = os.clock()
+                    while not isAudioPlayerReady(ap) and (os.clock() - waitStart) < 2.0 do
+                        if token ~= st.testToken then
+                            releaseVoice(testVoice)
+                            return
+                        end
+                        task.wait(0.05)
+                    end
+
+                    if not isAudioPlayerReady(ap) then
+                        releaseVoice(testVoice)
+                        testVoice = nil
+                        useHrtf = false
+                        warn("[Dropzone Audio] AudioPlayer.IsReady timed out for test asset; falling back to Enhanced Legacy for test.")
+                    end
+                else
+                    useHrtf = false
+                end
+            end
+
+            if token ~= st.testToken then
+                if testVoice then
+                    releaseVoice(testVoice)
+                end
+                return
+            end
+
+            mountNotify({
+                Title = "360° Audio Test",
+                Content = "Orbiting: Front → Right → Behind → Left → Above → Below ("
+                    .. (useHrtf and "HRTF 360" or "Enhanced Legacy") .. ")",
+                Duration = 5,
+            })
+
             local waypoints = {
                 { angle = 0, elev = 0 },
                 { angle = 45, elev = 0 },
@@ -3944,71 +4092,65 @@ local function createAudioTab()
                 testAtt = Instance.new("Attachment")
                 testAtt.Parent = testHost
                 testSound = Instance.new("Sound")
-                testSound.SoundId = CONST.DEFAULT_TEST_SOUND_ID
+                testSound.SoundId = testSoundId
                 testSound.PlaybackRegionsEnabled = true
                 testSound.PlaybackRegion = NumberRange.new(0, 0.375)
                 testSound.RollOffMode = Enum.RollOffMode.InverseTapered
                 testSound.RollOffMinDistance = cfg.footstepMinDist
                 testSound.RollOffMaxDistance = 80
-                testSound.Volume = 1.2 * cfg.masterGain
+                testSound.Volume = math.clamp(1.6 * cfg.masterGain, 0, 5)
                 testSound.Parent = testAtt
             end
 
-            local radius = 12
+            local radius = 10
             for idx = 1, #waypoints do
-                if token ~= st.testToken or not cfg.enabled then
+                if token ~= st.testToken then
                     break
                 end
                 local wp = waypoints[idx]
                 local lcf = getListenerCFrame()
+                if useHrtf and st.listenerAtt and st.listenerAtt.Parent then
+                    st.listenerAtt.WorldCFrame = lcf
+                end
                 local rad = math.rad(wp.angle)
                 local offset = (lcf.LookVector * math.cos(rad) + lcf.RightVector * math.sin(rad)) * radius
                     + Vector3.new(0, wp.elev, 0)
                 local pos = lcf.Position + offset
 
-                if useHrtf then
-                    local voice = allocateVoice(CONST.DEFAULT_TEST_SOUND_ID)
-                    if voice then
-                        local lowG, midG, highG = computeSpatialEQ(lcf, pos, cfg.footstepMinDist, 80, 0, true)
-                        pcall(function()
-                            voice.att.WorldPosition = pos
-                            local ap = voice.player
-                            ap:Stop()
-                            if voice.lastAsset ~= CONST.DEFAULT_TEST_SOUND_ID then
-                                ap[st.assetPropName] = CONST.DEFAULT_TEST_SOUND_ID
-                                voice.lastAsset = CONST.DEFAULT_TEST_SOUND_ID
-                            end
-                            ap.Looping = false
-                            ap.PlaybackSpeed = 1
-                            if st.hasPlaybackRegion then
-                                pcall(function()
-                                    ap.PlaybackRegion = NumberRange.new(0, 0.375)
-                                end)
-                            end
-                            ap.TimePosition = 0
-                            ap.Volume = math.clamp(1.25 * cfg.masterGain, 0, 5)
-                            voice.eq.LowGain = lowG
-                            voice.eq.MidGain = midG
-                            voice.eq.HighGain = highG
-                            voice.emitter:SetDistanceAttenuation(buildDistanceCurve(cfg.footstepMinDist, 80))
-                            voice.lastMinDist = cfg.footstepMinDist
-                            voice.lastMaxDist = 80
-                            ap:Play()
-                        end)
-                        local now = os.clock()
-                        voice.active = true
-                        voice.isTest = true
-                        voice.worldPos = pos
-                        voice.startPos = 0
-                        voice.seekApplied = true
-                        voice.stopAtTimePos = 0.375
-                        voice.startedAt = now
-                        voice.hardEndClock = now + 0.42
-                        voice.rollOffMin = cfg.footstepMinDist
-                        voice.rollOffMax = 80
-                        voice.occSmooth = 0
-                        voice.occTarget = 0
+                if useHrtf and testVoice then
+                    local lowG, midG, highG = computeSpatialEQ(lcf, pos, cfg.footstepMinDist, 80, 0, true)
+                    local okStep, stepErr = pcall(function()
+                        testVoice.att.WorldPosition = pos
+                        local ap = testVoice.player
+                        ap:Stop()
+                        ap.Looping = false
+                        ap.PlaybackSpeed = 1
+                        ap.TimePosition = 0
+                        ap.Volume = math.clamp(1.8 * cfg.masterGain, 0, 5)
+                        testVoice.eq.LowGain = lowG
+                        testVoice.eq.MidGain = midG
+                        testVoice.eq.HighGain = highG
+                        applyEmitterDistanceCurve(testVoice.emitter, cfg.footstepMinDist, 80)
+                        testVoice.lastMinDist = cfg.footstepMinDist
+                        testVoice.lastMaxDist = 80
+                        ap:Play()
+                    end)
+                    if not okStep then
+                        warn("[Dropzone Audio] HRTF orbit test step failed:", tostring(stepErr))
                     end
+                    local now = os.clock()
+                    testVoice.active = true
+                    testVoice.isTest = true
+                    testVoice.worldPos = pos
+                    testVoice.startPos = 0
+                    testVoice.seekApplied = true
+                    testVoice.stopAtTimePos = 0.375
+                    testVoice.startedAt = now
+                    testVoice.hardEndClock = now + 0.34
+                    testVoice.rollOffMin = cfg.footstepMinDist
+                    testVoice.rollOffMax = 80
+                    testVoice.occSmooth = 0
+                    testVoice.occTarget = 0
                 elseif testAtt and testSound then
                     testAtt.WorldPosition = pos
                     local lowG, midG, highG = computeSpatialEQ(lcf, pos, cfg.footstepMinDist, 80, 0, false)
@@ -4018,13 +4160,22 @@ local function createAudioTab()
                     eq.HighGain = highG
                     testSound:Stop()
                     testSound.TimePosition = 0
-                    testSound.Volume = math.clamp(1.2 * cfg.masterGain, 0, 5)
+                    testSound.Volume = math.clamp(1.6 * cfg.masterGain, 0, 5)
                     testSound:Play()
                 end
 
-                task.wait(0.36)
+                task.wait(0.38)
             end
 
+            if testVoice then
+                if st.testVoice == testVoice then
+                    st.testVoice = nil
+                end
+                releaseVoice(testVoice)
+            end
+            if token == st.testToken and engineWasOff and not cfg.enabled and st.audioApiReady then
+                destroyAudioApiRig()
+            end
             if testHost then
                 task.delay(0.5, function()
                     pcall(function()
