@@ -1,8 +1,9 @@
 --[[
-  Standalone headless Aimbot & 3D Spatial Audio for Dropzone (no GUI, no notifications).
+  Standalone headless Aimbot, Hold-ESP & 3D Spatial Audio for Dropzone (no GUI, no notifications).
   Hotkeys:
     K - Toggle Aimbot ON / OFF (initially ON; hold RMB to lock)
     L - Toggle 3D Spatial Audio ON / OFF (initially OFF)
+    G - Hold to show white dot ESP on all enemies
 
   Fixed Aimbot configuration:
     Target: Head | Target Priority: Crosshair | FOV: 120px
@@ -21,7 +22,6 @@
 ]]
 
 local DROPZONE_PLACE_IDS = {
-    [97410220632721] = true,
     [116409709288055] = true,
     [120106997279538] = true,
 }
@@ -35,6 +35,18 @@ if type(shared.__sempat_dropzone_headless_cleanup) == "function" then
 end
 if type(shared.__sempat_dropzone_aimbot_cleanup) == "function" then
     pcall(shared.__sempat_dropzone_aimbot_cleanup)
+end
+
+local INIT_DELAY_SECONDS = 3
+local initGen = (tonumber(shared.__sempat_dropzone_headless_gen) or 0) + 1
+shared.__sempat_dropzone_headless_gen = initGen
+
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+task.wait(INIT_DELAY_SECONDS)
+if shared.__sempat_dropzone_headless_gen ~= initGen then
+    return
 end
 
 local cloneref = (cloneref or clonereference or function(instance) return instance end)
@@ -55,6 +67,7 @@ local LocalPlayer = Players.LocalPlayer
 -- ====================================================================
 local TOGGLE_KEY = Enum.KeyCode.K
 local AUDIO_TOGGLE_KEY = Enum.KeyCode.L
+local ESP_HOLD_KEY = Enum.KeyCode.G
 local PRE_STEP_NAME = "DropzoneHeadlessAimbotPre"
 local POST_STEP_NAME = "DropzoneHeadlessAimbotPost"
 
@@ -1739,7 +1752,198 @@ end
 
 local audioController = createAudioController()
 
--- Aimbot starts ON; 3D Spatial Audio starts OFF (toggle with L)
+-- ====================================================================
+--                  ENEMY WHITE DOT ESP (HOLD G)
+-- ====================================================================
+local function createEspController()
+    local ESP_STEP_NAME = "DropzoneHeadlessDotEsp"
+    local ESP_GUI_NAME = "DropzoneHeadlessDotEspGui"
+    local DOT_SIZE = 2
+    local COLOR_WHITE = Color3.fromRGB(255, 255, 255)
+    local protectGui = protectgui or (syn and syn.protect_gui) or function() end
+
+    local espActive = false
+    local espGui = nil
+    local dotPool = {}
+    local visibleCount = 0
+
+    local function getOverlayParent()
+        local okHui, hui = pcall(function()
+            return gethui and gethui()
+        end)
+        if okHui and typeof(hui) == "Instance" then
+            return hui
+        end
+        local okCore, coreGui = pcall(function()
+            return cloneref(game:GetService("CoreGui"))
+        end)
+        if okCore and typeof(coreGui) == "Instance" then
+            return coreGui
+        end
+        return LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    end
+
+    local function ensureGui()
+        if espGui and espGui.Parent then
+            return true
+        end
+        local parent = getOverlayParent()
+        if not parent then
+            return false
+        end
+
+        local stale = parent:FindFirstChild(ESP_GUI_NAME)
+        if stale then
+            pcall(stale.Destroy, stale)
+        end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = ESP_GUI_NAME
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 100
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        gui.Enabled = false
+        pcall(protectGui, gui)
+        gui.Parent = parent
+
+        espGui = gui
+        table.clear(dotPool)
+        visibleCount = 0
+        return true
+    end
+
+    local function getDot(index)
+        local dot = dotPool[index]
+        if dot and dot.Parent == espGui then
+            return dot
+        end
+        dot = Instance.new("Frame")
+        dot.Name = "D" .. tostring(index)
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Size = UDim2.fromOffset(DOT_SIZE, DOT_SIZE)
+        dot.BackgroundColor3 = COLOR_WHITE
+        dot.BackgroundTransparency = 0
+        dot.BorderSizePixel = 0
+        dot.Active = false
+        dot.Visible = false
+        dot.Parent = espGui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = dot
+
+        dotPool[index] = dot
+        return dot
+    end
+
+    local function hideDotsFrom(startIdx)
+        for i = startIdx, visibleCount do
+            local dot = dotPool[i]
+            if dot then
+                dot.Visible = false
+            end
+        end
+        visibleCount = startIdx - 1
+    end
+
+    local function getEnemyCenterPos(model)
+        local part = model:FindFirstChild("Torso")
+            or model:FindFirstChild("UpperTorso")
+            or model:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChild("Head")
+            or model.PrimaryPart
+        if part and part:IsA("BasePart") then
+            return part.Position
+        end
+        return nil
+    end
+
+    local function stopEsp()
+        if not espActive then
+            return
+        end
+        espActive = false
+        pcall(RunService.UnbindFromRenderStep, RunService, ESP_STEP_NAME)
+        hideDotsFrom(1)
+        if espGui and espGui.Parent then
+            espGui.Enabled = false
+        end
+    end
+
+    local function stepEsp()
+        if not espActive or not UserInputService:IsKeyDown(ESP_HOLD_KEY) then
+            stopEsp()
+            return
+        end
+        if not ensureGui() then
+            return
+        end
+
+        local camera = Workspace.CurrentCamera
+        if not camera then
+            hideDotsFrom(1)
+            return
+        end
+
+        local localChar = resolvePlayerCharacter(LocalPlayer)
+        local candidateCount = collectEnemyCandidates(localChar)
+        local shown = 0
+
+        for i = 1, candidateCount do
+            local pos = getEnemyCenterPos(frameCandidates[i])
+            if pos then
+                local screenPos = camera:WorldToViewportPoint(pos)
+                if screenPos.Z > 0 then
+                    shown = shown + 1
+                    local dot = getDot(shown)
+                    dot.Position = UDim2.fromOffset(screenPos.X, screenPos.Y)
+                    if not dot.Visible then
+                        dot.Visible = true
+                    end
+                end
+            end
+        end
+
+        if shown < visibleCount then
+            hideDotsFrom(shown + 1)
+        else
+            visibleCount = shown
+        end
+    end
+
+    local function startEsp()
+        if espActive then
+            return
+        end
+        if not ensureGui() then
+            return
+        end
+        espActive = true
+        espGui.Enabled = true
+        RunService:BindToRenderStep(ESP_STEP_NAME, Enum.RenderPriority.Camera.Value + 4, stepEsp)
+    end
+
+    local function destroyEsp()
+        stopEsp()
+        if espGui then
+            pcall(espGui.Destroy, espGui)
+            espGui = nil
+        end
+        table.clear(dotPool)
+        visibleCount = 0
+    end
+
+    return {
+        start = startEsp,
+        stop = stopEsp,
+        destroy = destroyEsp,
+    }
+end
+
+local espController = createEspController()
+
+-- Aimbot starts ON; 3D Spatial Audio starts OFF (toggle with L); Dot ESP shows while holding G
 startAimbot()
 
 local inputConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
@@ -1763,7 +1967,19 @@ local inputConn = UserInputService.InputBegan:Connect(function(input, gameProces
         else
             audioController.stop()
         end
+    elseif input.KeyCode == ESP_HOLD_KEY then
+        espController.start()
     end
+end)
+
+local inputEndConn = UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == ESP_HOLD_KEY then
+        espController.stop()
+    end
+end)
+
+local focusLostConn = UserInputService.WindowFocusReleased:Connect(function()
+    espController.stop()
 end)
 
 local function cleanupAll()
@@ -1771,9 +1987,18 @@ local function cleanupAll()
     audioEnabled = false
     stopAimbot()
     audioController.stop()
+    espController.destroy()
     if inputConn then
         inputConn:Disconnect()
         inputConn = nil
+    end
+    if inputEndConn then
+        inputEndConn:Disconnect()
+        inputEndConn = nil
+    end
+    if focusLostConn then
+        focusLostConn:Disconnect()
+        focusLostConn = nil
     end
 end
 

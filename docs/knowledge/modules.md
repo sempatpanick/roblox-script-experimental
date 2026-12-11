@@ -55,5 +55,5 @@ WindUI counterparts in `tabs/windui/` only wrap these.
 ## Standalone (not on the PlaceId map)
 
 - `auto_harvest.lua` — SAWAH Indo harvest helper
-- `dropzone_headless.lua` — standalone headless Dropzone aimbot (`K`, initially ON) & 3D spatial audio (`L`, initially OFF, no GUI)
+- `dropzone_headless.lua` — standalone headless Dropzone aimbot (`K`, initially ON), hold-`G` enemy dot ESP, and 3D spatial audio (`L`, initially OFF, no GUI)
 - `Cobalt.luau` — do not modify
