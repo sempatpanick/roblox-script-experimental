@@ -1,13 +1,23 @@
 --[[
-  Standalone headless Aimbot for Dropzone (no GUI, no notifications).
-  Hotkey: K to toggle ON / OFF. Hold RMB to lock.
+  Standalone headless Aimbot & 3D Spatial Audio for Dropzone (no GUI, no notifications).
+  Hotkeys:
+    K - Toggle Aimbot ON / OFF (initially ON; hold RMB to lock)
+    L - Toggle 3D Spatial Audio ON / OFF (initially OFF)
 
-  Fixed configuration:
+  Fixed Aimbot configuration:
     Target: Head | Target Priority: Crosshair | FOV: 120px
     Ignore Behind Objects: true | Bullet Drop Compensation: true
     Movement Prediction: true (1.0x) | Aim Smoothness: 1
     Max Turn Speed: 360 deg/s | Target Switch Delay: 50ms
     Aim Micro-Sway: 0.2 | Aim Deadzone: 0.1 deg
+
+  Fixed 3D Spatial Audio configuration (Enhanced Legacy 3D EQ):
+    Listener: Head + Camera Look | Sources: Footsteps, Gunshots, World & Combat SFX
+    Front/Behind Pinna: true | Above/Below Floor: true | Live Smooth Occlusion: true
+    Distance Air Absorption: true | Cue Strength: 2x
+    Footstep Min Dist: 12 st | Footstep Range Scale: 2x
+    Master Gain: 1.8x | Enemy Footsteps: 3x | Team Footsteps: 0.7x | Own Footsteps: 0.5x
+    Gunshots Gain: 1x | World & Combat SFX Gain: 1x
 ]]
 
 local DROPZONE_PLACE_IDS = {
@@ -20,6 +30,9 @@ if not DROPZONE_PLACE_IDS[game.PlaceId] then
     return
 end
 
+if type(shared.__sempat_dropzone_headless_cleanup) == "function" then
+    pcall(shared.__sempat_dropzone_headless_cleanup)
+end
 if type(shared.__sempat_dropzone_aimbot_cleanup) == "function" then
     pcall(shared.__sempat_dropzone_aimbot_cleanup)
 end
@@ -41,6 +54,7 @@ local LocalPlayer = Players.LocalPlayer
 --                        CONSTANTS & CONFIG
 -- ====================================================================
 local TOGGLE_KEY = Enum.KeyCode.K
+local AUDIO_TOGGLE_KEY = Enum.KeyCode.L
 local PRE_STEP_NAME = "DropzoneHeadlessAimbotPre"
 local POST_STEP_NAME = "DropzoneHeadlessAimbotPost"
 
@@ -99,7 +113,8 @@ end)
 -- ====================================================================
 --                           STATE
 -- ====================================================================
-local aimbotEnabled = false
+local aimbotEnabled = true
+local audioEnabled = false
 local lockedTargetModel = nil
 local pendingFallbackTargetPos = nil
 local cameraClientService = nil
@@ -943,26 +958,824 @@ local function startAimbot()
     RunService:BindToRenderStep(POST_STEP_NAME, Enum.RenderPriority.Camera.Value + 2, stepAimbotPost)
 end
 
+-- ====================================================================
+--             3D SPATIAL AUDIO (ENHANCED LEGACY 3D EQ)
+-- ====================================================================
+local function createAudioController()
+    local SoundService = cloneref(game:GetService("SoundService"))
+
+    local AUDIO_STEP_NAME = "DropzoneHeadlessSpatialAudio"
+    local EQ_NAME = "SempatSpatialEQ"
+    local UNITS_STUDS_PER_METER = 1 / 0.36
+    local OCC_INTERVAL = 0.06
+
+    -- Fixed configuration constants
+    local FOOTSTEP_MIN_DIST = 12
+    local FOOTSTEP_RANGE_SCALE = 2
+    local MASTER_GAIN = 1.8
+    local ENEMY_STEP_GAIN = MASTER_GAIN * 3
+    local TEAM_STEP_GAIN = MASTER_GAIN * 0.7
+    local OWN_STEP_SCALE = 0.5
+    local GUNSHOT_GAIN = MASTER_GAIN * 1
+    local WORLD_GAIN = MASTER_GAIN * 1
+
+    -- Pre-scaled 360° cue constants (Cue Strength = 2)
+    local CUE_STRENGTH = 2
+    local BEHIND_HIGH = -9.5 * CUE_STRENGTH
+    local BEHIND_MID = -2.2 * CUE_STRENGTH
+    local BEHIND_LOW = 1.0 * CUE_STRENGTH
+    local ABOVE_HIGH = 2.8 * CUE_STRENGTH
+    local ABOVE_MID = 0.8 * CUE_STRENGTH
+    local ABOVE_LOW = -5.0 * CUE_STRENGTH
+    local BELOW_HIGH = -6.0 * CUE_STRENGTH
+    local BELOW_MID = -1.5 * CUE_STRENGTH
+    local BELOW_LOW = 3.2 * CUE_STRENGTH
+
+    local AUDIO_EXCLUDED_FOLDERS = {
+        "Live",
+        "Vehicles",
+        "Loot",
+        "FX",
+        "Projectiles",
+        "DeployFX",
+        "PingFX",
+        "FootstepFX",
+        "AudioEmitters",
+        "ZoneFX",
+        "FarViewFX",
+        "GlassShards",
+        "ArenaFX",
+        "StreamFocus",
+    }
+    local NATURE_FOLDERS = { "Nature", "Vegetation" }
+
+    local audioRayParams = RaycastParams.new()
+    audioRayParams.FilterType = Enum.RaycastFilterType.Exclude
+    audioRayParams.IgnoreWater = true
+    pcall(function()
+        audioRayParams.RespectCanCollide = true
+    end)
+
+    local origSaved = false
+    local origDistanceFactor = nil
+    local origRollOffMode = nil
+    local origRollOffMin = nil
+    local origFarMuffle = nil
+    local origMineVol = nil
+
+    local footstepConfig = nil
+    local footstepConfigTried = false
+    local rayFilterAt = -10
+    local filterList = {}
+    local natureFolders = {}
+    local listenerSyncAt = 0
+    local watcherGen = 0
+
+    local watcherConns = {}
+    local hookedSounds = {}
+    local activeTracked = {}
+
+    local function resolveFootstepConfig()
+        if footstepConfig ~= nil then
+            return footstepConfig
+        end
+        if footstepConfigTried then
+            return nil
+        end
+        footstepConfigTried = true
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local presentation = systems and systems:FindFirstChild("Presentation")
+        local fsSys = presentation and presentation:FindFirstChild("FootstepSystem")
+        local pkg = fsSys and fsSys:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("FootstepConfig")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" then
+                footstepConfig = mod
+                return mod
+            end
+        end
+        return nil
+    end
+
+    local function getOwnFootstepGroup()
+        local m = SoundService:FindFirstChild("Master")
+        local e = m and m:FindFirstChild("Effects")
+        local f = e and e:FindFirstChild("Footsteps")
+        local mine = f and f:FindFirstChild("FootstepsMine")
+        return (mine and mine:IsA("SoundGroup")) and mine or nil
+    end
+
+    local function saveOriginals()
+        if origSaved then
+            return
+        end
+        origSaved = true
+        pcall(function()
+            origDistanceFactor = SoundService.DistanceFactor
+        end)
+        local fsCfg = resolveFootstepConfig()
+        if fsCfg then
+            origRollOffMode = fsCfg.RollOffMode
+            origRollOffMin = fsCfg.RollOffMin
+            origFarMuffle = fsCfg.FarMuffle
+        end
+        local mineGrp = getOwnFootstepGroup()
+        if mineGrp then
+            origMineVol = mineGrp.Volume
+        end
+    end
+
+    local function syncHeadCameraListener(force, now)
+        if not force and (now - listenerSyncAt) < 0.25 then
+            return
+        end
+        listenerSyncAt = now
+        local localChar = resolvePlayerCharacter(LocalPlayer)
+        local head = localChar and localChar:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            pcall(SoundService.SetListener, SoundService, Enum.ListenerType.ObjectPosition, head)
+        else
+            pcall(SoundService.SetListener, SoundService, Enum.ListenerType.Camera)
+        end
+    end
+
+    local function getListenerCFrame()
+        local camera = Workspace.CurrentCamera
+        local localChar = resolvePlayerCharacter(LocalPlayer)
+        local head = localChar and localChar:FindFirstChild("Head")
+        if head and head:IsA("BasePart") and camera then
+            local camCF = camera.CFrame
+            return CFrame.fromMatrix(head.Position, camCF.RightVector, camCF.UpVector)
+        end
+        return (camera and camera.CFrame) or (head and head:IsA("BasePart") and head.CFrame) or CFrame.new()
+    end
+
+    local function refreshAudioRayFilter(now)
+        if (now - rayFilterAt) < 1.0 then
+            return
+        end
+        rayFilterAt = now
+        table.clear(filterList)
+        local n = 0
+        for i = 1, #AUDIO_EXCLUDED_FOLDERS do
+            local f = Workspace:FindFirstChild(AUDIO_EXCLUDED_FOLDERS[i])
+            if f then
+                n = n + 1
+                filterList[n] = f
+            end
+        end
+        local cam = Workspace.CurrentCamera
+        if cam then
+            n = n + 1
+            filterList[n] = cam
+        end
+        audioRayParams.FilterDescendantsInstances = filterList
+
+        table.clear(natureFolders)
+        local mapFolder = Workspace:FindFirstChild("Map")
+        if mapFolder then
+            local nn = 0
+            for i = 1, #NATURE_FOLDERS do
+                local nf = mapFolder:FindFirstChild(NATURE_FOLDERS[i])
+                if nf then
+                    nn = nn + 1
+                    natureFolders[nn] = nf
+                end
+            end
+        end
+    end
+
+    local function hitWeight(result)
+        local inst = result.Instance
+        if inst == Workspace.Terrain then
+            return 1.0
+        end
+        if not inst:IsA("BasePart") or result.Material == Enum.Material.Glass or inst:GetAttribute("Glass") == true or inst:GetAttribute("VehGlass") == true then
+            return 0.4
+        end
+        for i = 1, #natureFolders do
+            if inst:IsDescendantOf(natureFolders[i]) then
+                return 0.35
+            end
+        end
+        local sz = inst.Size
+        local mn = math.min(sz.X, sz.Y, sz.Z)
+        local mx = math.max(sz.X, sz.Y, sz.Z)
+        local mid = sz.X + sz.Y + sz.Z - mn - mx
+        return (mn < 0.45 or mid < 4) and 0.5 or 1.0
+    end
+
+    local function computeOcclusion(listenerPos, srcPos, now)
+        local delta = srcPos - listenerPos
+        if delta:Dot(delta) < 2.25 then
+            return 0
+        end
+        refreshAudioRayFilter(now)
+
+        local hit1 = Workspace:Raycast(listenerPos, delta, audioRayParams)
+        if not hit1 then
+            return 0
+        end
+        local w1 = hitWeight(hit1)
+        local hit2 = Workspace:Raycast(srcPos, -delta, audioRayParams)
+        if not hit2 then
+            return w1
+        end
+        local w2 = hitWeight(hit2)
+        local gap = hit2.Position - hit1.Position
+        if gap:Dot(gap) <= 9.0 then
+            return math.max(w1, w2)
+        end
+        if hit2.Instance == hit1.Instance and w1 < 1 then
+            return w1
+        end
+        return math.min(w1 + w2, 1.8)
+    end
+
+    local function applySpatialEQ(eq, listenerCF, srcPos, rollOffMin, rollOffMax, occSmooth)
+        local delta = srcPos - listenerCF.Position
+        local dist = delta.Magnitude
+        local lowGain = 0
+        local midGain = 0
+        local highGain = 0
+        local volMult = 1
+
+        if dist > 0.05 then
+            local dir = delta / dist
+
+            -- Front / Behind pinna cueing
+            local frontDot = dir:Dot(listenerCF.LookVector)
+            local t = math.clamp((0.25 - frontDot) / 1.25, 0, 1)
+            local behind = t * t * (3 - 2 * t)
+            highGain = highGain + BEHIND_HIGH * behind
+            midGain = midGain + BEHIND_MID * behind
+            lowGain = lowGain + BEHIND_LOW * behind
+
+            -- Above / Below floor cueing
+            local absDy = math.abs(delta.Y)
+            if absDy > 2.5 then
+                local vertWeight = math.clamp((absDy - 2.5) / 7.5, 0, 1)
+                local elev = math.clamp(dir:Dot(listenerCF.UpVector), -1, 1)
+                if elev > 0 then
+                    local amt = elev * vertWeight
+                    highGain = highGain + ABOVE_HIGH * amt
+                    midGain = midGain + ABOVE_MID * amt
+                    lowGain = lowGain + ABOVE_LOW * amt
+                else
+                    local amt = (-elev) * vertWeight
+                    highGain = highGain + BELOW_HIGH * amt
+                    midGain = midGain + BELOW_MID * amt
+                    lowGain = lowGain + BELOW_LOW * amt
+                end
+            end
+
+            -- Distance air absorption
+            local mn = math.max(1, rollOffMin or 4)
+            local mx = math.max(mn + 4, rollOffMax or 120)
+            local airT = math.clamp((dist - mn) / (mx - mn), 0, 1)
+            highGain = highGain - 10.5 * airT
+            midGain = midGain - 2.6 * airT
+        end
+
+        -- Live smooth wall occlusion
+        if occSmooth > 0.01 then
+            local o = math.clamp(occSmooth, 0, 1.8)
+            highGain = highGain - 14.5 * o
+            midGain = midGain - 4.5 * o
+            volMult = math.clamp(1.0 - 0.28 * o, 0.45, 1.0)
+        end
+
+        eq.LowGain = math.clamp(lowGain, -40, 10)
+        eq.MidGain = math.clamp(midGain, -40, 10)
+        eq.HighGain = math.clamp(highGain, -60, 10)
+        return volMult
+    end
+
+    local function resolveSoundWorldPos(sound, charModel, footSide)
+        if charModel and charModel.Parent then
+            if footSide == "L" or footSide == "R" then
+                local leg = charModel:FindFirstChild(footSide == "L" and "Left Leg" or "Right Leg")
+                if leg and leg:IsA("BasePart") then
+                    return leg.CFrame:PointToWorldSpace(Vector3.new(0, -leg.Size.Y * 0.5, 0))
+                end
+            end
+            local root = charModel:FindFirstChild("HumanoidRootPart") or charModel.PrimaryPart
+            if root and root:IsA("BasePart") then
+                return (footSide == "L" or footSide == "R") and (root.Position - Vector3.new(0, 2.5, 0)) or root.Position
+            end
+        end
+        local parent = sound.Parent
+        if parent then
+            if parent:IsA("Attachment") then
+                return parent.WorldPosition
+            elseif parent:IsA("BasePart") then
+                return parent.Position
+            end
+        end
+        return nil
+    end
+
+    local function estimateUnoccludedVolume(sound)
+        local vol = sound.Volume
+        local occEq = sound:FindFirstChild("Occlusion")
+        if occEq and occEq:IsA("EqualizerSoundEffect") and occEq.Enabled then
+            local hg = occEq.HighGain
+            if hg <= -22 then
+                vol = vol / 0.35
+            elseif hg <= -14 then
+                vol = vol / 0.55
+            elseif hg <= -5 then
+                vol = vol / 0.8
+            end
+            occEq.Enabled = false
+        end
+        return math.clamp(vol, 0, 4)
+    end
+
+    local function getOrCreateEQ(sound)
+        local eq = sound:FindFirstChild(EQ_NAME)
+        if eq and eq:IsA("EqualizerSoundEffect") then
+            return eq
+        end
+        eq = Instance.new("EqualizerSoundEffect")
+        eq.Name = EQ_NAME
+        eq.Archivable = false
+        eq.LowGain = 0
+        eq.MidGain = 0
+        eq.HighGain = 0
+        eq.Enabled = true
+        eq.Parent = sound
+        return eq
+    end
+
+    local function onSoundPlayed(sound, cat, charModel)
+        if not (audioEnabled and sound and sound.Parent) then
+            return
+        end
+
+        local entry = activeTracked[sound]
+        if not entry then
+            entry = {
+                cat = cat,
+                charModel = charModel,
+                footSide = (sound.Name == "FootstepL" and "L") or (sound.Name == "FootstepR" and "R") or nil,
+                gainMult = GUNSHOT_GAIN,
+                baseVol = nil,
+                occSmooth = 0,
+                occTarget = 0,
+                nextOccAt = 0,
+                eq = getOrCreateEQ(sound),
+                savedRollOffMode = sound.RollOffMode,
+                savedRollOffMin = sound.RollOffMinDistance,
+                savedRollOffMax = sound.RollOffMaxDistance,
+            }
+            activeTracked[sound] = entry
+        elseif not (entry.eq and entry.eq.Parent == sound) then
+            entry.eq = getOrCreateEQ(sound)
+        end
+
+        if cat == "footstep" then
+            local localChar = resolvePlayerCharacter(LocalPlayer)
+            entry.gainMult = isSameTeam(localChar, charModel) and TEAM_STEP_GAIN or ENEMY_STEP_GAIN
+            sound.RollOffMode = Enum.RollOffMode.InverseTapered
+            sound.RollOffMinDistance = FOOTSTEP_MIN_DIST
+            sound.RollOffMaxDistance = math.max(FOOTSTEP_MIN_DIST + 8, sound.RollOffMaxDistance * FOOTSTEP_RANGE_SCALE)
+        elseif cat == "gunshot" then
+            entry.gainMult = GUNSHOT_GAIN
+        else
+            entry.gainMult = WORLD_GAIN
+        end
+
+        local baseVol = (not sound.Looped) and estimateUnoccludedVolume(sound) or nil
+        entry.baseVol = baseVol
+
+        local now = os.clock()
+        local listenerCF = getListenerCFrame()
+        local srcPos = resolveSoundWorldPos(sound, charModel, entry.footSide)
+        if srcPos then
+            local initOcc = computeOcclusion(listenerCF.Position, srcPos, now)
+            entry.occSmooth = initOcc
+            entry.occTarget = initOcc
+            entry.nextOccAt = now + OCC_INTERVAL
+            local volMult = applySpatialEQ(entry.eq, listenerCF, srcPos, sound.RollOffMinDistance, sound.RollOffMaxDistance, initOcc)
+            if baseVol ~= nil then
+                sound.Volume = math.clamp(baseVol * entry.gainMult * volMult, 0, 8)
+            end
+        end
+    end
+
+    local function hookSound(sound, cat, charModel)
+        if not (sound and sound:IsA("Sound")) or hookedSounds[sound] then
+            return
+        end
+        local rec = {}
+        hookedSounds[sound] = rec
+
+        rec.played = sound.Played:Connect(function()
+            onSoundPlayed(sound, cat, charModel)
+        end)
+        rec.ancestry = sound.AncestryChanged:Connect(function(_, newParent)
+            if newParent == nil then
+                if rec.played then
+                    rec.played:Disconnect()
+                end
+                if rec.ancestry then
+                    rec.ancestry:Disconnect()
+                end
+                hookedSounds[sound] = nil
+                activeTracked[sound] = nil
+            end
+        end)
+
+        if cat == "footstep" and audioEnabled then
+            sound.RollOffMode = Enum.RollOffMode.InverseTapered
+            sound.RollOffMinDistance = FOOTSTEP_MIN_DIST
+        end
+        if sound.IsPlaying then
+            onSoundPlayed(sound, cat, charModel)
+        end
+    end
+
+    local function addConn(conn)
+        if conn then
+            watcherConns[#watcherConns + 1] = conn
+        end
+    end
+
+    local function watchCharacter(charModel)
+        if not (charModel and charModel:IsA("Model")) then
+            return
+        end
+        local localChar = resolvePlayerCharacter(LocalPlayer)
+        if charModel == localChar or charModel:GetAttribute("UserId") == LocalPlayer.UserId then
+            return
+        end
+
+        local function bindRoot(root)
+            if not (root and root:IsA("BasePart")) then
+                return
+            end
+            for _, child in ipairs(root:GetChildren()) do
+                if child:IsA("Sound") then
+                    hookSound(child, "footstep", charModel)
+                end
+            end
+            addConn(root.ChildAdded:Connect(function(child)
+                if child:IsA("Sound") then
+                    hookSound(child, "footstep", charModel)
+                end
+            end))
+        end
+
+        local root = charModel:FindFirstChild("HumanoidRootPart")
+        if root then
+            bindRoot(root)
+        else
+            addConn(charModel.ChildAdded:Connect(function(child)
+                if child.Name == "HumanoidRootPart" and child:IsA("BasePart") then
+                    bindRoot(child)
+                end
+            end))
+        end
+    end
+
+    local function watchAttachmentFolder(host, filterFn)
+        if not host then
+            return
+        end
+        local function bindAtt(att)
+            if not (att and att:IsA("Attachment")) then
+                return
+            end
+            local cat = filterFn(att)
+            if not cat then
+                return
+            end
+            for _, child in ipairs(att:GetChildren()) do
+                if child:IsA("Sound") then
+                    hookSound(child, cat, nil)
+                end
+            end
+            addConn(att.ChildAdded:Connect(function(child)
+                if child:IsA("Sound") then
+                    hookSound(child, cat, nil)
+                end
+            end))
+        end
+        for _, child in ipairs(host:GetChildren()) do
+            bindAtt(child)
+        end
+        addConn(host.ChildAdded:Connect(bindAtt))
+    end
+
+    local function combatHostFilter(att)
+        if att.Name:match("^Gun%d+$") then
+            return "gunshot"
+        elseif att.Name:match("^Snd%d+$") then
+            return "world"
+        end
+        return nil
+    end
+
+    local function anchorFilter()
+        return "world"
+    end
+
+    local function watchVehicles(vehicles, gen)
+        if not vehicles then
+            return
+        end
+        addConn(vehicles.DescendantAdded:Connect(function(desc)
+            if desc:IsA("Sound") then
+                hookSound(desc, "world", nil)
+            end
+        end))
+        task.spawn(function()
+            local children = vehicles:GetChildren()
+            for i = 1, #children do
+                if gen ~= watcherGen or not audioEnabled then
+                    return
+                end
+                local veh = children[i]
+                if veh and veh.Parent then
+                    for _, desc in ipairs(veh:GetDescendants()) do
+                        if desc:IsA("Sound") then
+                            hookSound(desc, "world", nil)
+                        end
+                    end
+                end
+                if i % 6 == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
+
+    local function stepAudio(dt)
+        if not audioEnabled then
+            return
+        end
+        local now = os.clock()
+        syncHeadCameraListener(false, now)
+
+        if next(activeTracked) == nil then
+            return
+        end
+
+        local listenerCF = getListenerCFrame()
+        local listenerPos = listenerCF.Position
+        local smoothAlpha = 1 - math.exp(-math.min(dt, 0.1) * 14)
+
+        for sound, entry in pairs(activeTracked) do
+            if not (sound and sound.Parent) then
+                activeTracked[sound] = nil
+            elseif not sound.IsPlaying then
+                local eq = entry.eq
+                if eq and eq.Parent == sound then
+                    eq.LowGain = 0
+                    eq.MidGain = 0
+                    eq.HighGain = 0
+                end
+                if not sound.Looped then
+                    activeTracked[sound] = nil
+                end
+            else
+                local srcPos = resolveSoundWorldPos(sound, entry.charModel, entry.footSide)
+                if srcPos then
+                    if now >= entry.nextOccAt then
+                        entry.nextOccAt = now + OCC_INTERVAL
+                        entry.occTarget = computeOcclusion(listenerPos, srcPos, now)
+                    end
+                    entry.occSmooth = entry.occSmooth + (entry.occTarget - entry.occSmooth) * smoothAlpha
+
+                    local eq = entry.eq
+                    if not (eq and eq.Parent == sound) then
+                        eq = getOrCreateEQ(sound)
+                        entry.eq = eq
+                    end
+                    local volMult = applySpatialEQ(eq, listenerCF, srcPos, sound.RollOffMinDistance, sound.RollOffMaxDistance, entry.occSmooth)
+                    if entry.baseVol ~= nil and not sound.Looped then
+                        sound.Volume = math.clamp(entry.baseVol * entry.gainMult * volMult, 0, 8)
+                    end
+                end
+            end
+        end
+    end
+
+    local function stopAudio()
+        watcherGen = watcherGen + 1
+        pcall(RunService.UnbindFromRenderStep, RunService, AUDIO_STEP_NAME)
+
+        for i = 1, #watcherConns do
+            pcall(watcherConns[i].Disconnect, watcherConns[i])
+        end
+        table.clear(watcherConns)
+
+        for sound, rec in pairs(hookedSounds) do
+            if rec.played then
+                pcall(rec.played.Disconnect, rec.played)
+            end
+            if rec.ancestry then
+                pcall(rec.ancestry.Disconnect, rec.ancestry)
+            end
+            if sound and sound.Parent then
+                local eq = sound:FindFirstChild(EQ_NAME)
+                if eq then
+                    pcall(eq.Destroy, eq)
+                end
+            end
+        end
+        table.clear(hookedSounds)
+
+        for sound, entry in pairs(activeTracked) do
+            if sound and sound.Parent then
+                local eq = sound:FindFirstChild(EQ_NAME)
+                if eq then
+                    pcall(eq.Destroy, eq)
+                end
+                if entry.savedRollOffMode ~= nil then
+                    pcall(function()
+                        sound.RollOffMode = entry.savedRollOffMode
+                    end)
+                end
+                if entry.savedRollOffMin ~= nil then
+                    pcall(function()
+                        sound.RollOffMinDistance = entry.savedRollOffMin
+                    end)
+                end
+                if entry.savedRollOffMax ~= nil then
+                    pcall(function()
+                        sound.RollOffMaxDistance = entry.savedRollOffMax
+                    end)
+                end
+            end
+        end
+        table.clear(activeTracked)
+
+        if origSaved then
+            if origDistanceFactor ~= nil then
+                pcall(function()
+                    SoundService.DistanceFactor = origDistanceFactor
+                end)
+            end
+            local fsCfg = resolveFootstepConfig()
+            if fsCfg then
+                if origRollOffMode ~= nil then
+                    fsCfg.RollOffMode = origRollOffMode
+                end
+                if origRollOffMin ~= nil then
+                    fsCfg.RollOffMin = origRollOffMin
+                end
+                fsCfg.FarMuffle = origFarMuffle
+            end
+            local mineGrp = getOwnFootstepGroup()
+            if mineGrp and origMineVol ~= nil then
+                mineGrp.Volume = origMineVol
+            end
+        end
+
+        syncHeadCameraListener(true, os.clock())
+    end
+
+    local function startAudio()
+        stopAudio()
+        saveOriginals()
+
+        pcall(function()
+            SoundService.DistanceFactor = UNITS_STUDS_PER_METER
+        end)
+
+        local fsCfg = resolveFootstepConfig()
+        if fsCfg then
+            fsCfg.RollOffMode = "InverseTapered"
+            fsCfg.RollOffMin = FOOTSTEP_MIN_DIST
+            fsCfg.FarMuffle = false
+        end
+
+        local mineGrp = getOwnFootstepGroup()
+        if mineGrp then
+            mineGrp.Volume = math.clamp((origMineVol or 0.5) * OWN_STEP_SCALE, 0, 2)
+        end
+
+        syncHeadCameraListener(true, os.clock())
+
+        watcherGen = watcherGen + 1
+        local gen = watcherGen
+
+        local live = Workspace:FindFirstChild("Live")
+        if live then
+            for _, child in ipairs(live:GetChildren()) do
+                watchCharacter(child)
+            end
+            addConn(live.ChildAdded:Connect(watchCharacter))
+        end
+
+        local fx = Workspace:FindFirstChild("FX")
+        if fx then
+            watchAttachmentFolder(fx:FindFirstChild("CombatFxHost"), combatHostFilter)
+            addConn(fx.ChildAdded:Connect(function(child)
+                if child.Name == "CombatFxHost" then
+                    watchAttachmentFolder(child, combatHostFilter)
+                end
+            end))
+        end
+
+        local audioEmitters = Workspace:FindFirstChild("AudioEmitters")
+        if audioEmitters then
+            watchAttachmentFolder(audioEmitters:FindFirstChild("AudioAnchor"), anchorFilter)
+            addConn(audioEmitters.ChildAdded:Connect(function(child)
+                if child.Name == "AudioAnchor" then
+                    watchAttachmentFolder(child, anchorFilter)
+                end
+            end))
+        end
+
+        watchVehicles(Workspace:FindFirstChild("Vehicles"), gen)
+
+        addConn(Workspace.ChildAdded:Connect(function(child)
+            if child.Name == "Live" then
+                for _, c in ipairs(child:GetChildren()) do
+                    watchCharacter(c)
+                end
+                addConn(child.ChildAdded:Connect(watchCharacter))
+            elseif child.Name == "FX" then
+                watchAttachmentFolder(child:FindFirstChild("CombatFxHost"), combatHostFilter)
+                addConn(child.ChildAdded:Connect(function(sub)
+                    if sub.Name == "CombatFxHost" then
+                        watchAttachmentFolder(sub, combatHostFilter)
+                    end
+                end))
+            elseif child.Name == "AudioEmitters" then
+                watchAttachmentFolder(child:FindFirstChild("AudioAnchor"), anchorFilter)
+                addConn(child.ChildAdded:Connect(function(sub)
+                    if sub.Name == "AudioAnchor" then
+                        watchAttachmentFolder(sub, anchorFilter)
+                    end
+                end))
+            elseif child.Name == "Vehicles" then
+                watchVehicles(child, gen)
+            end
+        end))
+
+        addConn(LocalPlayer.CharacterAdded:Connect(function()
+            task.defer(function()
+                if audioEnabled then
+                    syncHeadCameraListener(true, os.clock())
+                end
+            end)
+        end))
+
+        RunService:BindToRenderStep(AUDIO_STEP_NAME, Enum.RenderPriority.Camera.Value + 5, stepAudio)
+    end
+
+    return {
+        start = startAudio,
+        stop = stopAudio,
+    }
+end
+
+local audioController = createAudioController()
+
+-- Aimbot starts ON; 3D Spatial Audio starts OFF (toggle with L)
+startAimbot()
+
 local inputConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed or input.KeyCode ~= TOGGLE_KEY then
+    if gameProcessed then
         return
     end
     if UserInputService:GetFocusedTextBox() ~= nil then
         return
     end
-    aimbotEnabled = not aimbotEnabled
-    if aimbotEnabled then
-        startAimbot()
-    else
-        stopAimbot()
+    if input.KeyCode == TOGGLE_KEY then
+        aimbotEnabled = not aimbotEnabled
+        if aimbotEnabled then
+            startAimbot()
+        else
+            stopAimbot()
+        end
+    elseif input.KeyCode == AUDIO_TOGGLE_KEY then
+        audioEnabled = not audioEnabled
+        if audioEnabled then
+            audioController.start()
+        else
+            audioController.stop()
+        end
     end
 end)
 
-shared.__sempat_dropzone_aimbot_cleanup = function()
+local function cleanupAll()
     aimbotEnabled = false
+    audioEnabled = false
     stopAimbot()
+    audioController.stop()
     if inputConn then
         inputConn:Disconnect()
         inputConn = nil
     end
 end
+
+shared.__sempat_dropzone_headless_cleanup = cleanupAll
+shared.__sempat_dropzone_aimbot_cleanup = cleanupAll

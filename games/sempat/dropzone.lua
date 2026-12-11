@@ -2228,7 +2228,7 @@ local function createAudioTab()
 
     local cfg = {
         enabled = false,
-        engine = "HRTF 360 (Audio API)",
+        engine = "Enhanced Legacy (3D EQ)",
         listenerMode = "Head + Camera Look",
         acousticSim = true,
         footsteps = true,
