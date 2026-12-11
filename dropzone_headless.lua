@@ -2,7 +2,7 @@
   Standalone headless Aimbot, Hold-ESP & 3D Spatial Audio for Dropzone (no GUI, no notifications).
   Hotkeys:
     K - Toggle Aimbot ON / OFF (initially ON; hold RMB to lock)
-    L - Toggle 3D Spatial Audio ON / OFF (initially OFF)
+    L - Toggle 3D Spatial Audio ON / OFF (initially ON)
     G - Hold to show white dot ESP on all enemies
 
   Fixed Aimbot configuration:
@@ -127,7 +127,7 @@ end)
 --                           STATE
 -- ====================================================================
 local aimbotEnabled = true
-local audioEnabled = false
+local audioEnabled = true
 local lockedTargetModel = nil
 local pendingFallbackTargetPos = nil
 local cameraClientService = nil
@@ -1758,7 +1758,7 @@ local audioController = createAudioController()
 local function createEspController()
     local ESP_STEP_NAME = "DropzoneHeadlessDotEsp"
     local ESP_GUI_NAME = "DropzoneHeadlessDotEspGui"
-    local DOT_SIZE = 2
+    local DOT_SIZE = 3
     local COLOR_WHITE = Color3.fromRGB(255, 255, 255)
     local protectGui = protectgui or (syn and syn.protect_gui) or function() end
 
@@ -1943,8 +1943,9 @@ end
 
 local espController = createEspController()
 
--- Aimbot starts ON; 3D Spatial Audio starts OFF (toggle with L); Dot ESP shows while holding G
+-- Aimbot and 3D Spatial Audio start ON (toggle with K / L); Dot ESP shows while holding G
 startAimbot()
+audioController.start()
 
 local inputConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then
