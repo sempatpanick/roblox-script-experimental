@@ -981,6 +981,7 @@ local function createAudioController()
     local EQ_NAME = "SempatSpatialEQ"
     local UNITS_STUDS_PER_METER = 1 / 0.36
     local OCC_INTERVAL = 0.06
+    local EQ_UPDATE_INTERVAL = 1 / 30
 
     -- Fixed configuration constants
     local FOOTSTEP_MIN_DIST = 12
@@ -1340,6 +1341,7 @@ local function createAudioController()
                 occSmooth = 0,
                 occTarget = 0,
                 nextOccAt = 0,
+                nextEqAt = 0,
                 eq = getOrCreateEQ(sound),
                 savedRollOffMode = sound.RollOffMode,
                 savedRollOffMin = sound.RollOffMinDistance,
@@ -1564,14 +1566,18 @@ local function createAudioController()
                     end
                     entry.occSmooth = entry.occSmooth + (entry.occTarget - entry.occSmooth) * smoothAlpha
 
-                    local eq = entry.eq
-                    if not (eq and eq.Parent == sound) then
-                        eq = getOrCreateEQ(sound)
-                        entry.eq = eq
-                    end
-                    local volMult = applySpatialEQ(eq, listenerCF, srcPos, sound.RollOffMinDistance, sound.RollOffMaxDistance, entry.occSmooth)
-                    if entry.baseVol ~= nil and not sound.Looped then
-                        sound.Volume = math.clamp(entry.baseVol * entry.gainMult * volMult, 0, 8)
+                    -- Keep the render-step listener smooth while limiting EQ writes to 30Hz.
+                    if now >= (entry.nextEqAt or 0) then
+                        entry.nextEqAt = now + EQ_UPDATE_INTERVAL
+                        local eq = entry.eq
+                        if not (eq and eq.Parent == sound) then
+                            eq = getOrCreateEQ(sound)
+                            entry.eq = eq
+                        end
+                        local volMult = applySpatialEQ(eq, listenerCF, srcPos, sound.RollOffMinDistance, sound.RollOffMaxDistance, entry.occSmooth)
+                        if entry.baseVol ~= nil and not sound.Looped then
+                            sound.Volume = math.clamp(entry.baseVol * entry.gainMult * volMult, 0, 8)
+                        end
                     end
                 end
             end

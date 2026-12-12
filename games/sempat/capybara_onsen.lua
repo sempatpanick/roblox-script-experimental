@@ -1091,7 +1091,7 @@ local function createMainTab()
     end
 
     local function refreshStatus()
-        if not statusParagraph or not statusParagraph.Set then
+        if not Window:IsOpen() or not statusParagraph or not statusParagraph.Set then
             return
         end
         local data = lastData
@@ -1410,7 +1410,7 @@ local function createMainTab()
     end
 
     local function refreshFreeMoneyStatus()
-        if not freeMoneyParagraph or not freeMoneyParagraph.Set then
+        if not Window:IsOpen() or not freeMoneyParagraph or not freeMoneyParagraph.Set then
             return
         end
         local cdRemaining = getFreeMoneyClaimCooldownRemaining()
@@ -2065,7 +2065,7 @@ local function createMainTab()
 
     -- R3 — chest reward log paragraph
     local function refreshRewardLog()
-        if not (rewardParagraph and rewardParagraph.Set) then
+        if not Window:IsOpen() or not (rewardParagraph and rewardParagraph.Set) then
             return
         end
         local lines = {}
@@ -2973,12 +2973,14 @@ local function createMainTab()
     end)
 
     task.spawn(function()
-        while true do
+        while not (type(Window.IsDestroyed) == "function" and Window:IsDestroyed()) do
             task.wait(2)
             bindDropChestTracking()
-            refreshData()
-            refreshRewardLog()
-            refreshFreeMoneyStatus()
+            if Window:IsOpen() then
+                refreshData()
+                refreshRewardLog()
+                refreshFreeMoneyStatus()
+            end
         end
     end)
 end

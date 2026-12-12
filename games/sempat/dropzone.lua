@@ -635,6 +635,8 @@ local function createMainTab()
     local aimbotFovLineWidth = 2
     local lockedTargetModel = nil
     local pendingFallbackTargetPos = nil
+    local frameCandidates = {}
+    local frameSeen = {}
     local targetVelTracker = setmetatable({}, { __mode = "k" })
     local aimHumanizer = aimHumanizerMod.new()
     local cameraClientService = nil
@@ -1304,16 +1306,18 @@ local function createMainTab()
     end
 
     local function collectEnemyCandidates(localCharacter)
-        local list = {}
-        local seen = {}
+        table.clear(frameCandidates)
+        table.clear(frameSeen)
+        local count = 0
 
         local liveFolder = Workspace:FindFirstChild("Live")
         if liveFolder then
             for _, child in ipairs(liveFolder:GetChildren()) do
-                if child:IsA("Model") and not seen[child] then
-                    seen[child] = true
+                if child:IsA("Model") and not frameSeen[child] then
+                    frameSeen[child] = true
                     if isValidEnemyCharacter(localCharacter, child) then
-                        table.insert(list, child)
+                        count = count + 1
+                        frameCandidates[count] = child
                     end
                 end
             end
@@ -1322,16 +1326,17 @@ local function createMainTab()
         for _, player in ipairs(Players:GetPlayers()) do
             if player ~= LocalPlayer then
                 local char = resolveDropzonePlayerCharacter(player)
-                if char and not seen[char] then
-                    seen[char] = true
+                if char and not frameSeen[char] then
+                    frameSeen[char] = true
                     if isValidEnemyCharacter(localCharacter, char) then
-                        table.insert(list, char)
+                        count = count + 1
+                        frameCandidates[count] = char
                     end
                 end
             end
         end
 
-        return list
+        return frameCandidates
     end
 
     local function getEnemyHealth(model)
@@ -1868,6 +1873,10 @@ local function createMainTab()
         local radarIncludeBots = false
         local radarConn = nil
         local radarLastUpdate = 0
+        local radarUiLastCheck = 0
+        local radarMinimapContent = nil
+        local radarFullMapContent = nil
+        local radarTargets = {}
 
         local mapRenderCache = nil
         local mapRenderCheckedAt = 0
@@ -2103,6 +2112,9 @@ local function createMainTab()
                 fullMapLayer = nil
             end
             table.clear(fullMapDots)
+            table.clear(radarTargets)
+            radarMinimapContent = nil
+            radarFullMapContent = nil
         end
 
         local function updateRadar()
@@ -2115,8 +2127,13 @@ local function createMainTab()
             end
             radarLastUpdate = now
 
-            local miniContent = getMinimapContent()
-            local fullContent = getFullMapContent()
+            if (now - radarUiLastCheck) >= 0.1 then
+                radarUiLastCheck = now
+                radarMinimapContent = getMinimapContent()
+                radarFullMapContent = getFullMapContent()
+            end
+            local miniContent = radarMinimapContent
+            local fullContent = radarFullMapContent
             if not miniContent and not fullContent then
                 hideDotPool(minimapDots)
                 hideDotPool(fullMapDots)
@@ -2124,7 +2141,7 @@ local function createMainTab()
             end
 
             local localCharacter = resolveLocalCharacter()
-            local targets = {}
+            table.clear(radarTargets)
 
             for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter)) do
                 local isBot = (enemyModel:GetAttribute("IsBot") == true)
@@ -2138,7 +2155,7 @@ local function createMainTab()
                         local pos = root.Position
                         local u, v = worldToMapUV(pos.X, pos.Z)
                         if u == u and v == v and u >= -0.25 and u <= 1.25 and v >= -0.25 and v <= 1.25 then
-                            table.insert(targets, {
+                            table.insert(radarTargets, {
                                 u = u,
                                 v = v,
                                 isBot = isBot,
@@ -2151,14 +2168,14 @@ local function createMainTab()
 
             if miniContent then
                 minimapLayer = ensureRadarLayer(miniContent, minimapLayer, minimapDots)
-                renderDotsOnLayer(minimapLayer, minimapDots, targets, 9)
+                renderDotsOnLayer(minimapLayer, minimapDots, radarTargets, 9)
             else
                 hideDotPool(minimapDots)
             end
 
             if fullContent then
                 fullMapLayer = ensureRadarLayer(fullContent, fullMapLayer, fullMapDots)
-                renderDotsOnLayer(fullMapLayer, fullMapDots, targets, 11)
+                renderDotsOnLayer(fullMapLayer, fullMapDots, radarTargets, 11)
             else
                 hideDotPool(fullMapDots)
             end
@@ -2175,6 +2192,7 @@ local function createMainTab()
         local function startRadarLoop()
             stopRadarLoop()
             radarLastUpdate = 0
+            radarUiLastCheck = 0
             radarConn = RunService.Heartbeat:Connect(function()
                 pcall(updateRadar)
             end)

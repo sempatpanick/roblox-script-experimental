@@ -344,6 +344,17 @@ local Window = SempatLibrary:CreateWindow({
     },
 })
 
+local statusRefreshers = {}
+
+local function registerStatusRefresh(callback, interval, initialDelay)
+    local delay = math.max(0, tonumber(initialDelay) or 0)
+    table.insert(statusRefreshers, {
+        callback = callback,
+        interval = math.max(0.5, tonumber(interval) or 1),
+        initialDelay = delay,
+        nextRun = os.clock() + delay,
+    })
+end
 
 -- */  Local Player Tab  /* --
 createLocalPlayerTab(Window, mountNotify, { flagsPrefix = "lp", tabIcon = "user" })
@@ -694,6 +705,9 @@ do
     end
 
     local function refreshMainInfo()
+        if not Window:IsOpen() then
+            return
+        end
         local ctx = getGameCtx()
         if infoParagraph then
             infoParagraph:Set({ Title = "Balances", Content = buildCurrencyInfo(ctx) })
@@ -702,6 +716,7 @@ do
             effectsParagraph:Set({ Title = "Boosts / Bait", Content = buildEffectsInfo(ctx) })
         end
     end
+    registerStatusRefresh(refreshMainInfo, 3, 1)
 
     MainTab:CreateSection("Status")
     infoParagraph = MainTab:CreateParagraph({
@@ -904,15 +919,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(1)
-        refreshMainInfo()
-        while task.wait(3) do
-            if infoParagraph then
-                refreshMainInfo()
-            end
-        end
-    end)
 end
 
 -- */  Fishing Tab  /* --
@@ -1151,10 +1157,14 @@ do
     end
 
     local function refreshFishingInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if fishingInfoParagraph then
             fishingInfoParagraph:Set({ Title = "Fishing Status", Content = buildFishingInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshFishingInfo, 3, 1.2)
 
     local function tryCastOnce()
         local ctx = getGameCtx()
@@ -1367,15 +1377,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(1.2)
-        refreshFishingInfo()
-        while task.wait(3) do
-            if fishingInfoParagraph then
-                refreshFishingInfo()
-            end
-        end
-    end)
 end
 
 -- */  Kitchen Tab  /* --
@@ -1502,10 +1503,14 @@ do
     end
 
     local function refreshKitchenInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if kitchenInfoParagraph then
             kitchenInfoParagraph:Set({ Title = "Kitchen Status", Content = buildKitchenInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshKitchenInfo, 2, 1.4)
 
     local function claimRegistersAndTips()
         local ctx = getGameCtx()
@@ -1933,15 +1938,6 @@ do
         Content = "Hired cooks/waiters/cleaners run the kitchen on the server. Auto Cook/Serve/Wash drive the player actions when you have no staff (or help alongside them).",
     })
 
-    task.spawn(function()
-        task.wait(1.4)
-        refreshKitchenInfo()
-        while task.wait(2) do
-            if kitchenInfoParagraph then
-                refreshKitchenInfo()
-            end
-        end
-    end)
 end
 
 -- */  Farm Tab  /* --
@@ -2070,10 +2066,14 @@ do
     end
 
     local function refreshFarmInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if farmInfoParagraph then
             farmInfoParagraph:Set({ Title = "Farm Status", Content = buildFarmInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshFarmInfo, 2, 1.5)
 
     local function harvestReadyCrops()
         local ctx = getGameCtx()
@@ -2460,15 +2460,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(1.5)
-        refreshFarmInfo()
-        while task.wait(2) do
-            if farmInfoParagraph then
-                refreshFarmInfo()
-            end
-        end
-    end)
 end
 
 -- */  Ranch Tab  /* --
@@ -2580,10 +2571,14 @@ do
     end
 
     local function refreshRanchInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if ranchInfoParagraph then
             ranchInfoParagraph:Set({ Title = "Ranch Status", Content = buildRanchInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshRanchInfo, 2, 1.6)
 
     local function fillFeeders()
         local ctx = getGameCtx()
@@ -2850,15 +2845,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(1.6)
-        refreshRanchInfo()
-        while task.wait(2) do
-            if ranchInfoParagraph then
-                refreshRanchInfo()
-            end
-        end
-    end)
 end
 
 -- */  Shop Tab  /* --
@@ -2971,10 +2957,14 @@ do
     end
 
     local function refreshShopInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if shopInfoParagraph then
             shopInfoParagraph:Set({ Title = "Shop Status", Content = buildShopInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshShopInfo, 2, 1.7)
 
     local function buyShopItem(itemId, times)
         local ctx = getGameCtx()
@@ -3249,15 +3239,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(1.7)
-        refreshShopInfo()
-        while task.wait(2) do
-            if shopInfoParagraph then
-                refreshShopInfo()
-            end
-        end
-    end)
 end
 
 -- */  Staff Tab  /* --
@@ -3425,10 +3406,14 @@ do
     end
 
     local function refreshStaffInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if staffInfoParagraph then
             staffInfoParagraph:Set({ Title = "Staff Status", Content = buildStaffInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshStaffInfo, 2.5, 1.8)
 
     local function listHireOptions(ctx)
         local options = {}
@@ -3643,15 +3628,6 @@ do
         Content = "Skill perks come from skill/quest rewards. Staff-level perks unlock as you train each employee (Walkspeed, CookSpeed, DoubleHarvest, etc).",
     })
 
-    task.spawn(function()
-        task.wait(1.8)
-        refreshStaffInfo()
-        while task.wait(2.5) do
-            if staffInfoParagraph then
-                refreshStaffInfo()
-            end
-        end
-    end)
 end
 
 -- */  Quests Tab  /* --
@@ -3726,10 +3702,14 @@ do
     end
 
     local function refreshQuestInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if questInfoParagraph then
             questInfoParagraph:Set({ Title = "Quest Tracker", Content = buildQuestInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshQuestInfo, 2, 1.9)
 
     local function claimAllQuests()
         local ctx = getGameCtx()
@@ -3880,15 +3860,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(1.9)
-        refreshQuestInfo()
-        while task.wait(2) do
-            if questInfoParagraph then
-                refreshQuestInfo()
-            end
-        end
-    end)
 end
 
 -- */  Pets Tab  /* --
@@ -3996,10 +3967,14 @@ do
     end
 
     local function refreshPetInfo()
+        if not Window:IsOpen() then
+            return
+        end
         if petInfoParagraph then
             petInfoParagraph:Set({ Title = "Pet Status", Content = buildPetInfo(getGameCtx()) })
         end
     end
+    registerStatusRefresh(refreshPetInfo, 2.5, 2)
 
     local function listPetOptions(ctx)
         local options = {}
@@ -4298,15 +4273,6 @@ do
         end,
     })
 
-    task.spawn(function()
-        task.wait(2)
-        refreshPetInfo()
-        while task.wait(2.5) do
-            if petInfoParagraph then
-                refreshPetInfo()
-            end
-        end
-    end)
 end
 
 -- */  Teleport Tab  /* --
@@ -4331,3 +4297,24 @@ createConfigTab(Window, mountNotify, {
     rayfieldLibrary = SempatLibrary,
     tabIcon = "settings",
 })
+
+task.spawn(function()
+    while not (type(Window.IsDestroyed) == "function" and Window:IsDestroyed()) do
+        local now = os.clock()
+        local waitFor = 0.5
+        if Window:IsOpen() then
+            for _, job in ipairs(statusRefreshers) do
+                if now >= job.nextRun then
+                    pcall(job.callback)
+                    job.nextRun = now + job.interval
+                end
+                waitFor = math.min(waitFor, math.max(0.1, job.nextRun - now))
+            end
+        else
+            for _, job in ipairs(statusRefreshers) do
+                job.nextRun = now + job.initialDelay
+            end
+        end
+        task.wait(waitFor)
+    end
+end)

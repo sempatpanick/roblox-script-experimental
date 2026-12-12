@@ -720,7 +720,7 @@ do
     end
 
     local function refreshStatus()
-        if not statusParagraph or not statusParagraph.Set then
+        if not Window:IsOpen() or not statusParagraph or not statusParagraph.Set then
             return
         end
         local found, total = countProgress()
@@ -1481,7 +1481,7 @@ do
     end
 
     local function refreshRebirthStatus()
-        if not rebirthStatusParagraph or not rebirthStatusParagraph.Set then
+        if not Window:IsOpen() or not rebirthStatusParagraph or not rebirthStatusParagraph.Set then
             return
         end
         local minReq, maxReq = getRebirthRequirementBounds()
@@ -1666,10 +1666,12 @@ do
     end)
 
     task.spawn(function()
-        while true do
+        while not (type(Window.IsDestroyed) == "function" and Window:IsDestroyed()) do
             task.wait(2)
-            refreshStatus()
-            refreshRebirthStatus()
+            if Window:IsOpen() then
+                refreshStatus()
+                refreshRebirthStatus()
+            end
         end
     end)
 end

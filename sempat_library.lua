@@ -19,8 +19,8 @@ end
 local Players = getService("Players")
 local UserInputService = getService("UserInputService")
 local TweenService = getService("TweenService")
-local RunService = getService("RunService")
 local HttpService = getService("HttpService")
+local connectSignal
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -1173,7 +1173,7 @@ local function createMobileFab(screenGui, settings, title, onOpen, options)
 	local startPos
 	local didDrag = false
 
-	fab.InputBegan:Connect(function(input)
+	connectSignal(fab.InputBegan, function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1
 			and input.UserInputType ~= Enum.UserInputType.Touch then
 			return
@@ -1202,9 +1202,9 @@ local function createMobileFab(screenGui, settings, title, onOpen, options)
 		end
 	end
 
-	UserInputService.InputEnded:Connect(endFabDrag)
+	connectSignal(UserInputService.InputEnded, endFabDrag)
 
-	UserInputService.InputChanged:Connect(function(input)
+	connectSignal(UserInputService.InputChanged, function(input)
 		if not dragging then
 			return
 		end
@@ -1226,7 +1226,7 @@ local function createMobileFab(screenGui, settings, title, onOpen, options)
 		end
 	end)
 
-	screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+	connectSignal(screenGui:GetPropertyChangedSignal("AbsoluteSize"), function()
 		if fab.Parent and fab.Visible then
 			setFabPosition(fab.Position)
 		end
@@ -1271,6 +1271,49 @@ local function safeCallback(callback, ...)
 	if not ok then
 		warn("[SempatUI] callback error:", err)
 	end
+end
+
+-- Connections created by a window can outlive its ScreenGui when they listen
+-- to UserInputService or another service. Keep them in a per-window registry
+-- so a destroyed window can disconnect its listeners without retaining them.
+local activeConnectionRegistry
+
+local function createConnectionRegistry()
+	local connections = {}
+	local destroyed = false
+
+	local registry = {}
+
+	function registry:Connect(signal, callback)
+		if destroyed or not signal then
+			return nil
+		end
+		local connection = signal:Connect(callback)
+		connections[connection] = true
+		return connection
+	end
+
+	function registry:Cleanup()
+		if destroyed then
+			return
+		end
+		destroyed = true
+		for connection in pairs(connections) do
+			pcall(function()
+				connection:Disconnect()
+			end)
+		end
+		table.clear(connections)
+	end
+
+	return registry
+end
+
+connectSignal = function(signal, callback)
+	if activeConnectionRegistry then
+		return activeConnectionRegistry:Connect(signal, callback)
+	end
+	return signal:Connect(callback)
 end
 
 local function createElementCard(parent, title, desc, rightWidth)
@@ -1742,7 +1785,7 @@ local function buildToggle(contentParent, props, scrollFrame)
 		element:Set(newValue, ...)
 	end
 
-	track.MouseButton1Click:Connect(function()
+	connectSignal(track.MouseButton1Click, function()
 		element:Set(not element.CurrentValue)
 	end)
 
@@ -2012,7 +2055,7 @@ local function buildSlider(contentParent, props, scrollFrame)
 		return minValue + rel * (maxValue - minValue)
 	end
 
-	valueBox.FocusLost:Connect(function()
+	connectSignal(valueBox.FocusLost, function()
 		local parsed = parseSliderText(valueBox.Text)
 		if parsed then
 			applyVisual(parsed, true)
@@ -2020,20 +2063,20 @@ local function buildSlider(contentParent, props, scrollFrame)
 		valueBox.Text = formatSliderNumber(element.CurrentValue)
 	end)
 
-	hit.InputBegan:Connect(function(input)
+	connectSignal(hit.InputBegan, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			applyVisual(valueFromX(input.Position.X), true)
 		end
 	end)
 
-	hit.InputEnded:Connect(function(input)
+	connectSignal(hit.InputEnded, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
 	end)
 
-	UserInputService.InputChanged:Connect(function(input)
+	connectSignal(UserInputService.InputChanged, function(input)
 		if not dragging then
 			return
 		end
@@ -2105,10 +2148,10 @@ local function createDropdownOptionButton()
 	corner(item, 8)
 	padding(item, 0, 0, 12, 12)
 
-	item.MouseEnter:Connect(function()
+	connectSignal(item.MouseEnter, function()
 		item.BackgroundTransparency = 0
 	end)
-	item.MouseLeave:Connect(function()
+	connectSignal(item.MouseLeave, function()
 		if item:GetAttribute("OptionSelected") ~= true then
 			item.BackgroundTransparency = 1
 		end
@@ -2459,7 +2502,7 @@ local function createDropdownMenuHost(button, props, filterText, populateOptions
 		ZIndex = 1,
 		Parent = overlay,
 	})
-	backdrop.Activated:Connect(closeActiveDropdown)
+	connectSignal(backdrop.Activated, closeActiveDropdown)
 
 	local menu = new("Frame", {
 		Name = "DropdownMenu",
@@ -2556,12 +2599,12 @@ local function createDropdownMenuHost(button, props, filterText, populateOptions
 		placeMenu(overlay, menu, menuWidth)
 	end
 
-	menuLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncMenuSize)
-	menuScroll:GetPropertyChangedSignal("Size"):Connect(syncMenuSize)
+	connectSignal(menuLayout:GetPropertyChangedSignal("AbsoluteContentSize"), syncMenuSize)
+	connectSignal(menuScroll:GetPropertyChangedSignal("Size"), syncMenuSize)
 	syncMenuSize()
 
 	if menuSearchBox then
-		menuSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		connectSignal(menuSearchBox:GetPropertyChangedSignal("Text"), function()
 			populateOptions(menuSearchBox.Text)
 		end)
 		task.defer(function()
@@ -2808,7 +2851,7 @@ local function buildDropdown(contentParent, props, scrollFrame)
 			if not optionPool[slot] then
 				local item = createDropdownOptionButton()
 				item.Name = "OptionSlot" .. tostring(slot)
-				item.Activated:Connect(function()
+				connectSignal(item.Activated, function()
 					local dataIndex = item:GetAttribute("OptionIndex")
 					if type(dataIndex) ~= "number" then
 						return
@@ -2872,7 +2915,7 @@ local function buildDropdown(contentParent, props, scrollFrame)
 		scrollToSelectedOption()
 		refreshVisibleSlots(getDropdownFirstVisibleIndex(menuScroll.CanvasPosition.Y))
 
-		scrollConnection = menuScroll:GetPropertyChangedSignal("CanvasPosition"):Connect(scheduleVirtualSync)
+		scrollConnection = connectSignal(menuScroll:GetPropertyChangedSignal("CanvasPosition"), scheduleVirtualSync)
 
 		activeDropdownOnClose = function()
 			disconnectDropdownScroll()
@@ -2880,7 +2923,7 @@ local function buildDropdown(contentParent, props, scrollFrame)
 		end
 	end
 
-	button.Activated:Connect(function()
+	connectSignal(button.Activated, function()
 		dropdownOpening = true
 		task.defer(function()
 			renderMenu()
@@ -2946,14 +2989,14 @@ local function buildButton(contentParent, props, scrollFrame)
 		button.TextColor3 = resolveElementColor(props.TextColor) or getButtonTextColor()
 	end
 
-	button.MouseEnter:Connect(function()
+	connectSignal(button.MouseEnter, function()
 		button.BackgroundColor3 = element._hoverColor
 	end)
-	button.MouseLeave:Connect(function()
+	connectSignal(button.MouseLeave, function()
 		button.BackgroundColor3 = element._color
 	end)
 
-	button.Activated:Connect(function()
+	connectSignal(button.Activated, function()
 		safeCallback(props.Callback)
 	end)
 
@@ -3024,7 +3067,7 @@ local function buildInput(contentParent, props, scrollFrame)
 		Type = "Input",
 	}
 
-	box:GetPropertyChangedSignal("Text"):Connect(function()
+	connectSignal(box:GetPropertyChangedSignal("Text"), function()
 		element.CurrentValue = box.Text
 		element.Value = box.Text
 		safeCallback(props.Callback, box.Text)
@@ -3191,15 +3234,15 @@ function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
 		element:Set(newKey, skipCallback)
 	end
 
-	button.MouseEnter:Connect(function()
+	connectSignal(button.MouseEnter, function()
 		hovered = true
 		applyVisuals()
 	end)
-	button.MouseLeave:Connect(function()
+	connectSignal(button.MouseLeave, function()
 		hovered = false
 		applyVisuals()
 	end)
-	button.Activated:Connect(function()
+	connectSignal(button.Activated, function()
 		if listening then
 			stopListening()
 			return
@@ -3214,7 +3257,7 @@ function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
 	end)
 
 	local inputConn
-	inputConn = UserInputService.InputBegan:Connect(function(input, processed)
+	inputConn = connectSignal(UserInputService.InputBegan, function(input, processed)
 		if not card.Parent then
 			stopListening()
 			if inputConn then
@@ -3276,7 +3319,7 @@ function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
 
 		if props.HoldToInteract == true then
 			local stateConn
-			stateConn = input.Changed:Connect(function(prop)
+			stateConn = connectSignal(input.Changed, function(prop)
 				if prop == "UserInputState" and input.UserInputState == Enum.UserInputState.End then
 					if stateConn then
 						stateConn:Disconnect()
@@ -3291,7 +3334,7 @@ function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
 		end
 	end)
 
-	card.Destroying:Connect(function()
+	connectSignal(card.Destroying, function()
 		stopListening()
 		if inputConn then
 			inputConn:Disconnect()
@@ -3367,25 +3410,43 @@ local function buildParagraph(contentParent, props, scrollFrame)
 		if type(data) ~= "table" then
 			return
 		end
+		local changed = false
 		if data.Title ~= nil then
-			titleLabel.Text = data.Title
+			if titleLabel.Text ~= data.Title then
+				titleLabel.Text = data.Title
+				changed = true
+			end
 		end
 		if data.Content ~= nil then
-			contentLabel.Text = data.Content
+			if contentLabel.Text ~= data.Content then
+				contentLabel.Text = data.Content
+				changed = true
+			end
 		elseif data.Desc ~= nil then
-			contentLabel.Text = data.Desc
+			if contentLabel.Text ~= data.Desc then
+				contentLabel.Text = data.Desc
+				changed = true
+			end
 		end
-		scheduleCanvasUpdate(scrollFrame)
+		if changed then
+			scheduleCanvasUpdate(scrollFrame)
+		end
 	end
 
 	function element:SetTitle(title)
-		titleLabel.Text = title or ""
-		scheduleCanvasUpdate(scrollFrame)
+		local nextTitle = title or ""
+		if titleLabel.Text ~= nextTitle then
+			titleLabel.Text = nextTitle
+			scheduleCanvasUpdate(scrollFrame)
+		end
 	end
 
 	function element:SetDesc(desc)
-		contentLabel.Text = desc or ""
-		scheduleCanvasUpdate(scrollFrame)
+		local nextDesc = desc or ""
+		if contentLabel.Text ~= nextDesc then
+			contentLabel.Text = nextDesc
+			scheduleCanvasUpdate(scrollFrame)
+		end
 	end
 
 	function element:SetValue(data)
@@ -3712,7 +3773,7 @@ local function createSection(contentParent, title, scrollFrame)
 	})
 
 	local expanded = true
-	header.MouseButton1Click:Connect(function()
+	connectSignal(header.MouseButton1Click, function()
 		expanded = not expanded
 		setSectionExpanded(expanded)
 	end)
@@ -3727,7 +3788,7 @@ local function createSection(contentParent, title, scrollFrame)
 		return body
 	end, scrollFrame)
 
-	bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	connectSignal(bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 		scheduleCanvasUpdate(scrollFrame)
 	end)
 
@@ -3963,7 +4024,7 @@ local function createPopup(screenGui, opts, accentScrollbars)
 		Padding = UDim.new(0, 8),
 		Parent = scroll,
 	})
-	list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	connectSignal(list:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 		scheduleCanvasUpdate(scroll)
 	end)
 
@@ -4000,7 +4061,7 @@ local function createPopup(screenGui, opts, accentScrollbars)
 		if escapeConn then
 			escapeConn:Disconnect()
 		end
-		escapeConn = UserInputService.InputBegan:Connect(function(input, processed)
+		escapeConn = connectSignal(UserInputService.InputBegan, function(input, processed)
 			if processed then
 				return
 			end
@@ -4057,10 +4118,10 @@ local function createPopup(screenGui, opts, accentScrollbars)
 		overlay:Destroy()
 	end
 
-	closeBtn.MouseButton1Click:Connect(closePopup)
-	doneButton.MouseButton1Click:Connect(closePopup)
+	connectSignal(closeBtn.MouseButton1Click, closePopup)
+	connectSignal(doneButton.MouseButton1Click, closePopup)
 	if closeOnOverlay then
-		overlay.MouseButton1Click:Connect(function()
+		connectSignal(overlay.MouseButton1Click, function()
 			local inset = getService("GuiService"):GetGuiInset()
 			local mouse = UserInputService:GetMouseLocation() - inset
 			local pos = panel.AbsolutePosition
@@ -4072,8 +4133,8 @@ local function createPopup(screenGui, opts, accentScrollbars)
 		end)
 	end
 
-	overlay:GetPropertyChangedSignal("AbsoluteSize"):Connect(applyResponsiveLayout)
-	descLabel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+	connectSignal(overlay:GetPropertyChangedSignal("AbsoluteSize"), applyResponsiveLayout)
+	connectSignal(descLabel:GetPropertyChangedSignal("AbsoluteSize"), function()
 		if overlay.Visible then
 			applyResponsiveLayout()
 		end
@@ -4224,7 +4285,7 @@ local function createSidebarButton(sidebarList, windowState, tabData, accentIndi
 		tabData.frame.Visible = selected
 	end
 
-	button.MouseButton1Click:Connect(function()
+	connectSignal(button.MouseButton1Click, function()
 		windowState.selectTab(tabData.id)
 	end)
 
@@ -4263,7 +4324,7 @@ local function createUiSettingsPage(pagesContainer, config)
 		Parent = scroll,
 	})
 
-	list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	connectSignal(list:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 		scheduleCanvasUpdate(scroll)
 	end)
 
@@ -4494,7 +4555,7 @@ local function windowChromeButton(headerBar, buttonName, iconName, xOffset, onCl
 		zIndex = 2,
 	})
 	registerThemeTarget(iconLabel, "chrome")
-	btn.Activated:Connect(onClick)
+	connectSignal(btn.Activated, onClick)
 	return btn
 end
 
@@ -4553,7 +4614,7 @@ local function windowIconButton(headerBar, buttonName, xOffset, onClick, chromeC
 		refreshIconColor()
 	end
 
-	btn.Activated:Connect(onClick)
+	connectSignal(btn.Activated, onClick)
 	registerThemeRefresher(refreshIconColor)
 
 	return {
@@ -4677,7 +4738,7 @@ local function createWindowSidebar(body, accentScrollbars)
 		Padding = UDim.new(0, 6),
 		Parent = tabScroll,
 	})
-	tabListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	connectSignal(tabListLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 		scheduleCanvasUpdate(tabScroll)
 	end)
 	scheduleCanvasUpdate(tabScroll)
@@ -4924,7 +4985,7 @@ local function createWindowState(refs)
 		disconnectToggleKey()
 		refs.setToggleKeyCode(keyCode)
 		if keyCode and not refs.isMobile then
-			toggleKeyConnection = UserInputService.InputBegan:Connect(function(input, processed)
+			toggleKeyConnection = connectSignal(UserInputService.InputBegan, function(input, processed)
 				if processed or SempatLibrary._listeningKeybind or SempatLibrary._lastCapturedInput == input then
 					return
 				end
@@ -4973,7 +5034,7 @@ local function createWindowState(refs)
 			end
 		end
 
-		refs.headerDragHandle.InputBegan:Connect(beginWindowDrag)
+		connectSignal(refs.headerDragHandle.InputBegan, beginWindowDrag)
 
 		local resizeHandleSize = refs.isMobile and 32 or RESIZE_HANDLE_SIZE
 		local resizeHandle = new("TextButton", {
@@ -5031,7 +5092,7 @@ local function createWindowState(refs)
 			end)
 		end)
 
-		resizeHandle.InputBegan:Connect(function(input)
+		connectSignal(resizeHandle.InputBegan, function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1
 				and input.UserInputType ~= Enum.UserInputType.Touch then
 				return
@@ -5042,9 +5103,9 @@ local function createWindowState(refs)
 			resizeStartSize = refs.root.AbsoluteSize
 		end)
 
-		UserInputService.InputEnded:Connect(endWindowDrag)
+		connectSignal(UserInputService.InputEnded, endWindowDrag)
 
-		UserInputService.InputChanged:Connect(function(input)
+		connectSignal(UserInputService.InputChanged, function(input)
 			if not windowVisible then
 				return
 			end
@@ -5226,7 +5287,7 @@ local function bindWindowPublicApi(window, w)
 			Padding = UDim.new(0, 10),
 			Parent = scroll,
 		})
-		list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		connectSignal(list:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 			scheduleCanvasUpdate(scroll)
 		end)
 
@@ -5295,7 +5356,11 @@ local function bindWindowPublicApi(window, w)
 	end
 
 	function window:IsOpen()
-		return w.getWindowVisible()
+		return not w.destroyed and w.getWindowVisible()
+	end
+
+	function window:IsDestroyed()
+		return w.destroyed == true
 	end
 
 	function window:SetTransparency(value)
@@ -5369,16 +5434,28 @@ local function bindWindowPublicApi(window, w)
 	end
 
 	function window:Destroy()
+		if w.destroyed then
+			return
+		end
+		w.destroyed = true
 		w.disconnectToggleKey()
+		w.screenGui:Destroy()
+		if w.connectionRegistry then
+			w.connectionRegistry:Cleanup()
+		end
+		if activeConnectionRegistry == w.connectionRegistry then
+			activeConnectionRegistry = nil
+		end
 		clearAccentRefreshers()
 		clearThemeRegistry()
-		w.screenGui:Destroy()
 	end
 end
 
 function SempatLibrary:CreateWindow(settings)
 	settings = settings or {}
 	clearThemeRegistry()
+	local windowConnectionRegistry = createConnectionRegistry()
+	activeConnectionRegistry = windowConnectionRegistry
 	task.spawn(loadIconsLibrary)
 	local parent = settings.Parent or getGuiParent()
 	ensureOverlayGuis(parent)
@@ -5958,6 +6035,8 @@ function SempatLibrary:CreateWindow(settings)
 	end, minimizeButton)
 
 	local w = {
+		connectionRegistry = windowConnectionRegistry,
+		destroyed = false,
 		pages = pages,
 		tabScroll = tabScroll,
 		accentScrollbars = accentScrollbars,

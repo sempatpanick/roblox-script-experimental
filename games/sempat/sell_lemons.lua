@@ -343,6 +343,15 @@ local Window = SempatLibrary:CreateWindow({
     },
 })
 
+local statusRefreshers = {}
+
+local function registerStatusRefresh(callback, interval)
+    table.insert(statusRefreshers, {
+        callback = callback,
+        interval = interval,
+        nextRun = os.clock() + math.max(0.5, tonumber(type(interval) == "function" and interval() or interval) or 1),
+    })
+end
 
 -- */  Local Player Tab  /* --
 createLocalPlayerTab(Window, mountNotify, { flagsPrefix = "lp", tabIcon = "user" })
@@ -3096,10 +3105,11 @@ do
         task.spawn(function()
             pcall(refreshOrchardPlotFruitsOnce)
             requestOrchardInfoRefresh()
-            while orchardInfoParagraph do
-                task.wait(orchardInfoAutoRefreshSec)
-                requestOrchardInfoRefresh()
-            end
+        end)
+        registerStatusRefresh(function()
+            requestOrchardInfoRefresh()
+        end, function()
+            return orchardInfoAutoRefreshSec
         end)
 
     end
@@ -3668,10 +3678,11 @@ do
 
         task.spawn(function()
             requestRebirthInfoRefresh()
-            while rebirthInfoParagraph do
-                task.wait(rebirthInfoAutoRefreshSec)
-                requestRebirthInfoRefresh()
-            end
+        end)
+        registerStatusRefresh(function()
+            requestRebirthInfoRefresh()
+        end, function()
+            return rebirthInfoAutoRefreshSec
         end)
 
         MainTab:CreateSection("Auto Evolve")
@@ -3734,10 +3745,11 @@ do
 
         task.spawn(function()
             requestEvolutionInfoRefresh()
-            while evolutionInfoParagraph do
-                task.wait(evolutionInfoAutoRefreshSec)
-                requestEvolutionInfoRefresh()
-            end
+        end)
+        registerStatusRefresh(function()
+            requestEvolutionInfoRefresh()
+        end, function()
+            return evolutionInfoAutoRefreshSec
         end)
 
     end
@@ -3818,10 +3830,11 @@ do
     task.spawn(function()
         applyPlayerInfoParagraph()
         requestPurchaseListRefresh(false, false)
-        while purchaseListParagraph do
-            task.wait(purchaseListAutoRefreshSec)
-            requestPurchaseListRefresh(false, false)
-        end
+    end)
+    registerStatusRefresh(function()
+        requestPurchaseListRefresh(false, false)
+    end, function()
+        return purchaseListAutoRefreshSec
     end)
 
     MainTab:CreateSection("Cash Earner")
@@ -4200,10 +4213,11 @@ do
 
     task.spawn(function()
         requestUpgradeListRefresh(false)
-        while upgradeListParagraph do
-            task.wait(upgradeListAutoRefreshSec)
-            requestUpgradeListRefresh(false)
-        end
+    end)
+    registerStatusRefresh(function()
+        requestUpgradeListRefresh(false)
+    end, function()
+        return upgradeListAutoRefreshSec
     end)
 
     installOrchardAutomation()
@@ -4713,20 +4727,19 @@ do
             end,
         })
 
+        refreshMinigameInfo()
+        -- Warm remotes off the status path so deep search can't stall the paragraph.
         task.spawn(function()
+            findMinigameRemote("MinigameTradeService.Start", true)
+            findMinigameRemote("MinigameTradeService.End", true)
+            findMinigameRemote("MinigameRaceService.Start", true)
+            findMinigameRemote("MinigameRaceService.End", true)
             refreshMinigameInfo()
-            -- Warm remotes off the status path so deep search can't stall the paragraph.
-            task.spawn(function()
-                findMinigameRemote("MinigameTradeService.Start", true)
-                findMinigameRemote("MinigameTradeService.End", true)
-                findMinigameRemote("MinigameRaceService.Start", true)
-                findMinigameRemote("MinigameRaceService.End", true)
-                refreshMinigameInfo()
-            end)
-            while tradeInfoParagraph or raceInfoParagraph do
-                task.wait(minigameInfoAutoRefreshSec)
-                refreshMinigameInfo()
-            end
+        end)
+        registerStatusRefresh(function()
+            refreshMinigameInfo()
+        end, function()
+            return minigameInfoAutoRefreshSec
         end)
     end
     installMinigamesAutomation()
@@ -5032,10 +5045,11 @@ do
 
         task.spawn(function()
             requestAscensionInfoRefresh()
-            while ascensionInfoParagraph do
-                task.wait(ascensionInfoAutoRefreshSec)
-                requestAscensionInfoRefresh()
-            end
+        end)
+        registerStatusRefresh(function()
+            requestAscensionInfoRefresh()
+        end, function()
+            return ascensionInfoAutoRefreshSec
         end)
     end
 
@@ -6101,4 +6115,29 @@ createConfigTab(Window, mountNotify, {
     rayfieldLibrary = SempatLibrary,
     tabIcon = "settings",
 })
+
+task.spawn(function()
+    while not (type(Window.IsDestroyed) == "function" and Window:IsDestroyed()) do
+        local now = os.clock()
+        local waitFor = 0.5
+        if Window:IsOpen() then
+            for _, job in ipairs(statusRefreshers) do
+                if now >= job.nextRun then
+                    local ok, err = pcall(job.callback)
+                    if not ok then
+                        warn("[sempat/sell_lemons] status refresh failed:", tostring(err))
+                    end
+                    local interval = type(job.interval) == "function" and job.interval() or job.interval
+                    job.nextRun = now + math.max(0.5, tonumber(interval) or 1)
+                end
+                waitFor = math.min(waitFor, math.max(0.1, job.nextRun - now))
+            end
+        else
+            for _, job in ipairs(statusRefreshers) do
+                job.nextRun = now + 1
+            end
+        end
+        task.wait(waitFor)
+    end
+end)
 
