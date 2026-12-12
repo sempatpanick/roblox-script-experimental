@@ -2704,6 +2704,196 @@ local function createAudioTab()
 end
 createAudioTab()
 
+-- */  Socks Tab  /* --
+local function createSocksTab()
+    local SocksTab = Window:CreateTab("Socks", "gift")
+
+    local cfg = {
+        espEnabled = false,
+        radarEnabled = false,
+        espGoldenOnly = false,
+        espShowDistance = true,
+        espMaxDistance = 1500,
+    }
+
+    local socksMod = nil
+    local socksCtrl = nil
+    local loadingSocks = false
+
+    local function parseSliderNumber(value)
+        local n = tonumber(value)
+        if not n and type(value) == "table" then
+            n = tonumber(value[1])
+        end
+        return n
+    end
+
+    local function loadSocksMod()
+        if socksMod then
+            return socksMod
+        end
+
+        local loadFn = shared.__sempatpanick_load_function_module
+        if type(loadFn) == "function" then
+            local okMod, mod = pcall(loadFn, "games/dropzone_socks")
+            if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                socksMod = mod
+                return mod
+            end
+        end
+
+        local okReq, mod = pcall(function()
+            return require("../../functions/games/dropzone_socks")
+        end)
+        if okReq and type(mod) == "table" and type(mod.create) == "function" then
+            socksMod = mod
+            return mod
+        end
+
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/games/dropzone_socks.lua")
+        end)
+        if not okHttp or type(source) ~= "string" or #source < 32 then
+            warn("[Dropzone Socks] HttpGet failed:", tostring(source))
+            return nil
+        end
+
+        source = stripSourceBom(source)
+        local compile = loadstring or load
+        if type(compile) ~= "function" then
+            warn("[Dropzone Socks] loadstring/load unavailable")
+            return nil
+        end
+
+        local chunk, compileErr = compile(source, "functions/games/dropzone_socks")
+        if type(chunk) ~= "function" then
+            warn("[Dropzone Socks] compile failed:", tostring(compileErr))
+            return nil
+        end
+
+        local okRun, loaded = pcall(chunk)
+        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+            warn("[Dropzone Socks] module execute failed:", tostring(loaded))
+            return nil
+        end
+
+        socksMod = loaded
+        return loaded
+    end
+
+    local function ensureSocksCtrl()
+        if socksCtrl then
+            return socksCtrl
+        end
+        if loadingSocks then
+            local waitStart = os.clock()
+            while loadingSocks and (os.clock() - waitStart) < 8 do
+                task.wait(0.05)
+            end
+            return socksCtrl
+        end
+
+        loadingSocks = true
+        local mod = loadSocksMod()
+        if mod then
+            local okNew, ctrl = pcall(mod.create, cfg)
+            if okNew and type(ctrl) == "table" then
+                socksCtrl = ctrl
+            else
+                warn("[Dropzone Socks] controller init failed:", tostring(ctrl))
+            end
+        end
+        loadingSocks = false
+        return socksCtrl
+    end
+
+    SocksTab:CreateSection("Socks ESP")
+
+    SocksTab:CreateToggle({
+        Name = "Enable Socks ESP",
+        Content = "Shows all spawned socks across the map (Red = Normal, Gold = Golden 10x)",
+        Flag = "dropzone_socks_esp_enabled",
+        CurrentValue = cfg.espEnabled,
+        Callback = function(enabled)
+            cfg.espEnabled = enabled == true
+            task.spawn(function()
+                local ctrl = ensureSocksCtrl()
+                if ctrl and type(ctrl.setEspEnabled) == "function" then
+                    ctrl.setEspEnabled(cfg.espEnabled)
+                end
+            end)
+        end,
+    })
+
+    SocksTab:CreateToggle({
+        Name = "Show Socks on Radar",
+        Content = "Shows sock positions on Minimap & Full Map (Mint = Normal, Gold = Golden 10x)",
+        Flag = "dropzone_socks_radar_enabled",
+        CurrentValue = cfg.radarEnabled,
+        Callback = function(enabled)
+            cfg.radarEnabled = enabled == true
+            task.spawn(function()
+                local ctrl = ensureSocksCtrl()
+                if ctrl and type(ctrl.setRadarEnabled) == "function" then
+                    ctrl.setRadarEnabled(cfg.radarEnabled)
+                end
+            end)
+        end,
+    })
+
+    SocksTab:CreateToggle({
+        Name = "ESP Golden Socks Only",
+        Flag = "dropzone_socks_esp_golden_only",
+        CurrentValue = cfg.espGoldenOnly,
+        Callback = function(enabled)
+            cfg.espGoldenOnly = enabled == true
+            if socksCtrl and type(socksCtrl.refreshRadar) == "function" then
+                socksCtrl.refreshRadar()
+            end
+        end,
+    })
+
+    SocksTab:CreateToggle({
+        Name = "ESP Show Distance",
+        Flag = "dropzone_socks_esp_distance",
+        CurrentValue = cfg.espShowDistance,
+        Callback = function(enabled)
+            cfg.espShowDistance = enabled == true
+        end,
+    })
+
+    SocksTab:CreateSlider({
+        Name = "ESP Max Distance",
+        Content = "Set to 4000 for unlimited map-wide range",
+        Flag = "dropzone_socks_esp_max_dist",
+        Range = { 100, 4000 },
+        Increment = 50,
+        Suffix = " st",
+        CurrentValue = cfg.espMaxDistance,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.espMaxDistance = math.clamp(parsed, 100, 4000)
+            end
+        end,
+    })
+
+    -- Pre-initialize listener early so ChristmasSocks Field/Added/Removed events are captured immediately
+    task.defer(function()
+        local ctrl = ensureSocksCtrl()
+        if ctrl then
+            ctrl.refreshSocks()
+            if cfg.espEnabled and type(ctrl.setEspEnabled) == "function" then
+                ctrl.setEspEnabled(true)
+            end
+            if cfg.radarEnabled and type(ctrl.setRadarEnabled) == "function" then
+                ctrl.setRadarEnabled(true)
+            end
+        end
+    end)
+end
+createSocksTab()
+
 -- */  Teleport Tab  /* --
 createTeleportTab(Window, mountNotify, { flagsPrefix = "dropzone", tabIcon = "map-pin" })
 
