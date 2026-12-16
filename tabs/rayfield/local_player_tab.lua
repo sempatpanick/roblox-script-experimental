@@ -80,6 +80,15 @@ local formatValueForDisplay = formatMod.formatValueForDisplay
 local formatGuiInstanceTextForDisplay = formatMod.formatGuiInstanceTextForDisplay
 local formatInstanceDisplay = formatMod.formatInstanceDisplay
 
+local function waitForLocalPlayer()
+    local lp = Players.LocalPlayer
+    while not lp do
+        task.wait()
+        lp = Players.LocalPlayer
+    end
+    return lp
+end
+
 local function createLocalPlayerTab(windowRef, notifyFn, options)
     options = options or {}
     local mountNotify = notifyFn
@@ -101,7 +110,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     local noClipEnabled = false
     local noClipConnection = nil
     local cameraPenetrateEnabled = false
-    local defaultCameraOcclusionMode = Players.LocalPlayer.DevCameraOcclusionMode
+    local defaultCameraOcclusionMode = waitForLocalPlayer().DevCameraOcclusionMode
     local flyEnabled = false
     local flySpeed = 50
     local flyBV, flyBG = nil, nil
@@ -141,7 +150,8 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     }
 
     local function getCurrentScreenOrientationName()
-        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local lp = Players.LocalPlayer
+        local playerGui = lp and lp:FindFirstChild("PlayerGui")
         if playerGui then
             return SCREEN_ORIENTATION_NAME_BY_VALUE[playerGui.ScreenOrientation] or "Sensor"
         end
@@ -154,7 +164,8 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             return false
         end
 
-        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local lp = Players.LocalPlayer
+        local playerGui = lp and lp:FindFirstChild("PlayerGui")
         if not playerGui then
             return false
         end
@@ -295,6 +306,9 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             antiAfkConnection = nil
         end
         local localPlayer = Players.LocalPlayer
+        if not localPlayer then
+            return
+        end
         antiAfkConnection = localPlayer.Idled:Connect(function()
             VirtualUser:CaptureController()
             VirtualUser:ClickButton2(Vector2.new())
@@ -498,10 +512,13 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
         Callback = function(enabled)
             cameraPenetrateEnabled = enabled
             local lp = Players.LocalPlayer
+            if not lp then
+                return
+            end
             if cameraPenetrateEnabled then
                 lp.DevCameraOcclusionMode = Enum.DevCameraOcclusionMode.Invisicam
             else
-                lp.DevCameraOcclusionMode = defaultCameraOcclusionMode
+                lp.DevCameraOcclusionMode = defaultCameraOcclusionMode or Enum.DevCameraOcclusionMode.Zoom
             end
         end
     }, "cameraPenetrate"))
@@ -522,7 +539,8 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
     end
 
     do
-        Players.LocalPlayer.CharacterAdded:Connect(function(character)
+        local lp = waitForLocalPlayer()
+        lp.CharacterAdded:Connect(function(character)
             if flyEnabled then
                 task.defer(function() startFly() end)
             end
@@ -542,8 +560,8 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                 end)
             end
         end)
-        if noClipEnabled and Players.LocalPlayer.Character then
-            applyNoClip(Players.LocalPlayer.Character, true)
+        if noClipEnabled and lp.Character then
+            applyNoClip(lp.Character, true)
         end
     end
 
@@ -2048,11 +2066,14 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
 
     if type(options.autoSellTripAssist) == "table" then
         options.autoSellTripAssist.begin = function()
+            local lp = Players.LocalPlayer
+            if not lp then
+                return function() end
+            end
             local savedFly = flyEnabled
             local savedNoClip = noClipEnabled
-            local savedOcclusionMode = Players.LocalPlayer.DevCameraOcclusionMode
+            local savedOcclusionMode = lp.DevCameraOcclusionMode
             flyEnabled = true
-            local lp = Players.LocalPlayer
             local ch = lp.Character
             local tripNoClipConnection = nil
             lp.DevCameraOcclusionMode = Enum.DevCameraOcclusionMode.Invisicam
@@ -2079,7 +2100,7 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
                 elseif savedOcclusionMode ~= nil then
                     lp.DevCameraOcclusionMode = savedOcclusionMode
                 else
-                    lp.DevCameraOcclusionMode = defaultCameraOcclusionMode
+                    lp.DevCameraOcclusionMode = defaultCameraOcclusionMode or Enum.DevCameraOcclusionMode.Zoom
                 end
                 local ch2 = lp.Character
                 if ch2 then

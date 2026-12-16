@@ -85,6 +85,14 @@ local function start(baseURL, games, excludedGameIds)
 		return
 	end
 
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
+	end
+	local Players = game:GetService("Players")
+	while not Players.LocalPlayer do
+		task.wait()
+	end
+
 	local scriptURL = games and games[currentID]
 	if scriptURL then
 		runGameScript.run(scriptURL, baseURL)

@@ -9,7 +9,15 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = cloneref(game:GetService("ReplicatedStorage"))
 local Workspace = game:GetService("Workspace")
 
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
 local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait()
+    LocalPlayer = Players.LocalPlayer
+end
 
 local SempatLibrary
 
