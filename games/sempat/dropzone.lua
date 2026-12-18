@@ -657,16 +657,6 @@ local function createMainTab()
     local fovStroke = nil
     local protectGui = protectgui or (syn and syn.protect_gui) or function() end
 
-    local AUTO_SHOOT_ZONES = {
-        "Head",
-        "Neck",
-        "Body",
-        "Left Arm",
-        "Right Arm",
-        "Left Legs",
-        "Right Legs",
-    }
-
     local autoShoot = {
         enabled = false,
         range = 400,
@@ -742,7 +732,7 @@ local function createMainTab()
         gui.IgnoreGuiInset = true
         gui.DisplayOrder = 100
         gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-        gui.Enabled = aimbotEnabled
+        gui.Enabled = aimbotEnabled or autoShoot.enabled
 
         local frame = Instance.new("Frame")
         frame.Name = "FovCircle"
@@ -776,7 +766,8 @@ local function createMainTab()
     end
 
     local function updateFovCircleVisuals()
-        if aimbotEnabled then
+        local showFov = aimbotEnabled or autoShoot.enabled
+        if showFov then
             if not ensureFovCircle() then
                 return
             end
@@ -785,7 +776,7 @@ local function createMainTab()
         end
 
         if fovGui then
-            fovGui.Enabled = aimbotEnabled
+            fovGui.Enabled = showFov
         end
         if fovFrame then
             local diameter = math.max(2, math.floor(aimbotFovRadius * 2 + 0.5))
@@ -1418,11 +1409,12 @@ local function createMainTab()
         return secondary < bestSecondary
     end
 
-    local function resolveBestEnemyTarget(camera, localCharacter, camPos, camService)
+    local function resolveBestEnemyTarget(camera, localCharacter, camPos, camService, maxDistanceOverride)
         local viewportSize = camera.ViewportSize
         local centerX = viewportSize.X * 0.5
         local centerY = viewportSize.Y * 0.5
         local isNearestMode = string.lower(tostring(aimbotTargetPart or "head")) == "nearest"
+        local maxDist = math.min(maxDistanceOverride or AIMBOT_MAX_DISTANCE, AIMBOT_MAX_DISTANCE)
 
         local function rawScreenDist(pos)
             return getScreenDistanceInFov(camera, pos, centerX, centerY, math.huge)
@@ -1442,7 +1434,7 @@ local function createMainTab()
             end
             if lockedPos then
                 local dist = (lockedPos - camPos).Magnitude
-                if dist > 1 and dist <= AIMBOT_MAX_DISTANCE then
+                if dist > 1 and dist <= maxDist then
                     local screenDist = getScreenDistanceInFov(camera, lockedPos, centerX, centerY, aimbotFovRadius)
                     if not screenDist and (aimbotBulletDrop or aimbotMovePrediction) then
                         local _, compensatedLockedPos = computeBallisticsAim(camPos, lockedPos, lockedTargetModel)
@@ -1487,7 +1479,7 @@ local function createMainTab()
             end
             if targetPos then
                 local dist = (targetPos - camPos).Magnitude
-                if dist > 1 and dist <= AIMBOT_MAX_DISTANCE then
+                if dist > 1 and dist <= maxDist then
                     local screenDist = getScreenDistanceInFov(camera, targetPos, centerX, centerY, aimbotFovRadius)
                     if screenDist then
                         local bucket, primary, secondary = scoreEnemyCandidate(enemyModel, screenDist, dist)
@@ -1821,59 +1813,6 @@ local function createMainTab()
         return state, stats
     end
 
-    local function resolveAutoShootTargetPos(enemyModel, camPos, localCharacter, camService)
-        if string.lower(tostring(aimbotTargetPart or "head")) == "nearest" then
-            local bestPos = nil
-            local bestDist = math.huge
-            for i = 1, #AUTO_SHOOT_ZONES do
-                local pos = getTargetPartPosition(enemyModel, AUTO_SHOOT_ZONES[i])
-                if pos then
-                    local dist = (pos - camPos).Magnitude
-                    if dist < bestDist and (not aimbotWallCheck or isTargetVisible(camPos, pos, enemyModel, localCharacter, camService)) then
-                        bestDist = dist
-                        bestPos = pos
-                    end
-                end
-            end
-            return bestPos, bestDist
-        end
-
-        local pos = getTargetPartPosition(enemyModel, aimbotTargetPart)
-        if not pos then
-            return nil, math.huge
-        end
-        local dist = (pos - camPos).Magnitude
-        if aimbotWallCheck and not isTargetVisible(camPos, pos, enemyModel, localCharacter, camService) then
-            return nil, math.huge
-        end
-        return pos, dist
-    end
-
-    local function resolveAutoShootTarget(localCharacter, camPos, camService)
-        local maxRange = math.min(autoShoot.range, AIMBOT_MAX_DISTANCE)
-        local bestModel = nil
-        local bestPos = nil
-        local bestDist = maxRange
-
-        for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter)) do
-            local root = enemyModel:FindFirstChild("HumanoidRootPart")
-                or enemyModel.PrimaryPart
-                or enemyModel:FindFirstChild("Torso")
-                or enemyModel:FindFirstChild("Head")
-            local roughDist = root and root:IsA("BasePart") and (root.Position - camPos).Magnitude or nil
-            if not roughDist or roughDist <= (bestDist + 10) then
-                local pos, dist = resolveAutoShootTargetPos(enemyModel, camPos, localCharacter, camService)
-                if pos and dist > 1 and dist <= bestDist then
-                    bestDist = dist
-                    bestModel = enemyModel
-                    bestPos = pos
-                end
-            end
-        end
-
-        return bestModel, bestPos
-    end
-
     local function applyAimDirection(camService, camPos, dir, compensatedTargetPos)
         local useNativeAngles = false
         if camService and type(camService.setViewAngles) == "function" then
@@ -1923,27 +1862,39 @@ local function createMainTab()
         local localCharacter = resolveLocalCharacter()
         local camService = resolveCameraClientService()
 
-        -- Auto Shoot with Aimbot: instant lock onto nearest valid enemy with no recoil,
-        -- honoring Target, Ignore Behind Objects, Bullet Drop, and Movement Prediction,
-        -- while ignoring Target Priority, humanizer settings, and FOV.
+        -- Auto Shoot with Aimbot: combines all Aimbot settings (Target, Priority, Wall Check,
+        -- Bullet Drop, Movement Prediction, Smoothness, Max Turn Speed, Switch Delay,
+        -- Micro-Sway, Deadzone, and FOV) with automatic firing and no recoil.
         if autoShoot.enabled then
             if canRunAutoShootNow(localCharacter, camService) then
                 local weaponState, weaponStats = getAutoShootReadyWeapon(localCharacter)
                 if weaponState and weaponStats then
-                    local camPos = getAimCameraRay(camService, camera)
-                    local autoModel, autoPos = resolveAutoShootTarget(localCharacter, camPos, camService)
+                    local camPos, currentLook = getAimCameraRay(camService, camera)
+                    local autoModel, autoPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService, autoShoot.range)
                     if autoModel and autoPos then
-                        local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, autoPos, autoModel)
+                        local swayedTargetPos = aimHumanizer:applyMicroSway(camPos, autoPos)
+                        local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, swayedTargetPos, autoModel)
                         if aimDir then
-                            ensureNoRecoilHooks(camService)
-                            autoShoot.suppressRecoil = true
-                            suppressWeaponBloomAndRecoil(resolveWeaponClientService())
-                            applyAimDirection(camService, camPos, aimDir, compensatedTargetPos)
-                            autoShoot.firePending = true
-                            autoShoot.pendingState = weaponState
-                            autoShoot.pendingStats = weaponStats
-                            lockedTargetModel = nil
-                            aimHumanizer:reset(true)
+                            local steeredDir = aimHumanizer:steerDirection(currentLook, aimDir)
+                            if steeredDir then
+                                applyAimDirection(camService, camPos, steeredDir, compensatedTargetPos)
+                            end
+
+                            -- Wait until smooth/turn-limited steering is aligned before pulling the trigger;
+                            -- steeredDir == nil means already inside deadzone (dead-on target).
+                            local effectiveDir = steeredDir or currentLook
+                            local angleDeg = math.deg(math.acos(math.clamp(effectiveDir.Unit:Dot(aimDir.Unit), -1, 1)))
+                            local fireThresholdDeg = math.max((tonumber(aimHumanizer.config.deadzoneDeg) or 0) + 1.5, 2.5)
+                            if angleDeg <= fireThresholdDeg then
+                                ensureNoRecoilHooks(camService)
+                                autoShoot.suppressRecoil = true
+                                suppressWeaponBloomAndRecoil(resolveWeaponClientService())
+                                autoShoot.firePending = true
+                                autoShoot.pendingState = weaponState
+                                autoShoot.pendingStats = weaponStats
+                            else
+                                releaseAutoShootTrigger()
+                            end
                             return
                         end
                     end
@@ -2282,11 +2233,12 @@ local function createMainTab()
 
     local autoShootToggle = MainTab:CreateToggle({
         Name = "Auto Shoot with Aimbot",
-        Content = "Auto-aims & shoots nearby enemies with no recoil (uses Target, Wall Check, Bullet Drop & Prediction)",
+        Content = "Auto-aims & shoots enemies inside FOV with no recoil (uses all Aimbot, Humanizer & FOV settings)",
         Flag = "dropzone_autoshoot_enabled",
         CurrentValue = false,
         Callback = function(enabled)
             autoShoot.enabled = enabled == true
+            updateFovCircleVisuals()
             if autoShoot.enabled then
                 ensureNoRecoilHooks(resolveCameraClientService())
             else
@@ -2296,7 +2248,7 @@ local function createMainTab()
             mountNotify({
                 Title = "Auto Shoot",
                 Content = autoShoot.enabled
-                    and ("Enabled (no recoil, target: " .. aimbotTargetPart .. ", range: " .. tostring(autoShoot.range) .. " st)")
+                    and ("Enabled (no recoil, " .. aimbotTargetPart .. " inside FOV, priority: " .. aimbotTargetPriority .. ", range: " .. tostring(autoShoot.range) .. " st)")
                     or "Disabled",
             })
         end,
