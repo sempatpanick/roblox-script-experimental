@@ -2012,10 +2012,13 @@ local function createMainTab()
 
     MainTab:CreateSection("Aimbot")
 
-    local aimbotToggle = MainTab:CreateToggle({
+    MainTab:CreateToggle({
         Name = "Aimbot",
         Flag = "dropzone_aimbot_enabled",
         CurrentValue = false,
+        Keybind = "T",
+        KeybindFlag = "dropzone_aimbot_hotkey",
+        IgnoreGameProcessed = true,
         Callback = function(enabled)
             aimbotEnabled = enabled == true
             updateFovCircleVisuals()
@@ -2034,19 +2037,6 @@ local function createMainTab()
                     Title = "Aimbot",
                     Content = "Disabled",
                 })
-            end
-        end,
-    })
-
-    MainTab:CreateKeybind({
-        Name = "Aimbot Hotkey",
-        Content = "Toggle Aimbot on/off (click to change, Backspace to clear)",
-        Flag = "dropzone_aimbot_hotkey",
-        CurrentKeybind = "T",
-        IgnoreGameProcessed = true,
-        Callback = function()
-            if aimbotToggle and type(aimbotToggle.Set) == "function" then
-                aimbotToggle:Set(not aimbotEnabled)
             end
         end,
     })
@@ -2253,11 +2243,14 @@ local function createMainTab()
 
     MainTab:CreateSection("Auto Shoot (Aimbot)")
 
-    local autoShootToggle = MainTab:CreateToggle({
+    MainTab:CreateToggle({
         Name = "Auto Shoot with Aimbot",
         Content = "Auto-aims & shoots enemies inside FOV with no recoil (uses all Aimbot, Humanizer & FOV settings)",
         Flag = "dropzone_autoshoot_enabled",
         CurrentValue = false,
+        Keybind = "Y",
+        KeybindFlag = "dropzone_autoshoot_hotkey",
+        IgnoreGameProcessed = true,
         Callback = function(enabled)
             autoShoot.enabled = enabled == true
             updateFovCircleVisuals()
@@ -2276,24 +2269,14 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateKeybind({
-        Name = "Auto Shoot Hotkey",
-        Content = "Toggle Auto Shoot with Aimbot on/off (click to change, Backspace to clear)",
-        Flag = "dropzone_autoshoot_hotkey",
-        CurrentKeybind = "Y",
-        IgnoreGameProcessed = true,
-        Callback = function()
-            if autoShootToggle and type(autoShootToggle.Set) == "function" then
-                autoShootToggle:Set(not autoShoot.enabled)
-            end
-        end,
-    })
-
-    local autoShootScopeToggle = MainTab:CreateToggle({
+    MainTab:CreateToggle({
         Name = "Auto Shoot Only On Scope",
         Content = "Only activate Auto Shoot while aiming down sights (ADS / Scope)",
         Flag = "dropzone_autoshoot_only_on_scope",
         CurrentValue = autoShoot.onlyOnScope,
+        Keybind = "U",
+        KeybindFlag = "dropzone_autoshoot_only_on_scope_hotkey",
+        IgnoreGameProcessed = true,
         Callback = function(enabled)
             autoShoot.onlyOnScope = enabled == true
             if autoShoot.onlyOnScope and not isPlayerOnScope(resolveCameraClientService(), nil) then
@@ -2303,19 +2286,6 @@ local function createMainTab()
                 Title = "Auto Shoot Only On Scope",
                 Content = autoShoot.onlyOnScope and "Enabled (ADS / Scope only)" or "Disabled",
             })
-        end,
-    })
-
-    MainTab:CreateKeybind({
-        Name = "Auto Shoot Only On Scope Hotkey",
-        Content = "Toggle Auto Shoot Only On Scope on/off (click to change, Backspace to clear)",
-        Flag = "dropzone_autoshoot_only_on_scope_hotkey",
-        CurrentKeybind = "U",
-        IgnoreGameProcessed = true,
-        Callback = function()
-            if autoShootScopeToggle and type(autoShootScopeToggle.Set) == "function" then
-                autoShootScopeToggle:Set(not autoShoot.onlyOnScope)
-            end
         end,
     })
 

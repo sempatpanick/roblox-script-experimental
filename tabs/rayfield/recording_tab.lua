@@ -499,9 +499,14 @@ local function createRecordingTab(windowRef, notifyFn, options)
         end,
     })
 
+    local recordHotkeyName = options.recordHotkey or "Q"
+    local usesMergedKeybind = type(windowRef) == "table" and type(windowRef.SetToggleKeybind) == "function"
+
     RecordToggle = RecordingTab:CreateToggle({
-        Name = "Record [" .. (options.recordHotkey or "Q") .. "]",
+        Name = usesMergedKeybind and "Record" or ("Record [" .. recordHotkeyName .. "]"),
         CurrentValue = false,
+        Keybind = usesMergedKeybind and recordHotkeyName or nil,
+        KeybindFlag = usesMergedKeybind and ((options.flagsPrefix or "") .. "recording_record_hotkey") or nil,
         Callback = function(enabled)
             if enabled == recordingActive then
                 return
@@ -523,7 +528,8 @@ local function createRecordingTab(windowRef, notifyFn, options)
         Content = "Idle",
     })
 
-    if recordHotkey then
+    local hasNativeMergedKeybind = type(RecordToggle) == "table" and type(RecordToggle.SetKeybind) == "function"
+    if recordHotkey and not hasNativeMergedKeybind then
         UserInputService.InputBegan:Connect(function(input, gameProcessed)
             if gameProcessed or input.KeyCode ~= recordHotkey then
                 return
