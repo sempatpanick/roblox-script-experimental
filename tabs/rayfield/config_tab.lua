@@ -158,10 +158,10 @@ local function createConfigTab(windowRef, notifyFn, options)
             else
                 value = flagObj.CurrentValue
                 if value == nil then
-                    value = flagObj.CurrentKeybind
+                    value = flagObj.CurrentOption
                 end
                 if value == nil then
-                    value = flagObj.CurrentOption
+                    value = flagObj.CurrentKeybind
                 end
                 if value == nil then
                     value = flagObj.Color

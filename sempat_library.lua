@@ -1978,9 +1978,6 @@ function SempatLibrary._attachKeybind(options)
 		currentKeyCode = nextCode
 		currentKeyName = nextName
 		controller.CurrentKeybind = currentKeyName
-		if element then
-			element.CurrentKeybind = currentKeyName
-		end
 		refreshVisuals()
 		if skipCallback ~= true and type(config.onChange) == "function" then
 			safeCallback(config.onChange, currentKeyName, currentKeyCode)
@@ -2116,7 +2113,6 @@ function SempatLibrary._attachKeybind(options)
 
 	if element then
 		element.Keybind = controller
-		element.CurrentKeybind = currentKeyName
 		function element:SetKeybind(newKey, skipCallback)
 			controller:Set(newKey, skipCallback)
 		end
@@ -2710,6 +2706,18 @@ local function parseDropdownSelection(props, options)
 	return isMulti, selected, selectedList
 end
 
+local function dropdownOptionsEqual(a, b)
+	if a == b then
+		return true
+	end
+	if type(a) == "table" and type(b) == "table" then
+		if type(a.Title) == "string" and type(b.Title) == "string" then
+			return a.Title == b.Title
+		end
+	end
+	return false
+end
+
 local function bindDropdownElementMethods(element, ctx)
 	local isMulti = ctx.isMulti
 	local selectedList = ctx.selectedList
@@ -2833,18 +2841,6 @@ local function getDropdownOptionDisplayText(option)
 		return option.Title
 	end
 	return tostring(option)
-end
-
-local function dropdownOptionsEqual(a, b)
-	if a == b then
-		return true
-	end
-	if type(a) == "table" and type(b) == "table" then
-		if type(a.Title) == "string" and type(b.Title) == "string" then
-			return a.Title == b.Title
-		end
-	end
-	return false
 end
 
 local function buildDropdownFilteredOptions(values, filterText)
