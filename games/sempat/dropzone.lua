@@ -522,9 +522,10 @@ local function getDropzoneEspBotTargets(ctx)
     return targets
 end
 
-createLocalPlayerTab(Window, mountNotify, {
+local localPlayerTabHandle = createLocalPlayerTab(Window, mountNotify, {
     flagsPrefix = "lp",
     tabIcon = "user",
+    deferEspSection = true,
     espResolveCharacter = resolveDropzonePlayerCharacter,
     espEnemyOnly = {
         defaultEnabled = true,
@@ -655,6 +656,37 @@ local function createMainTab()
     local fovFrame = nil
     local fovStroke = nil
     local protectGui = protectgui or (syn and syn.protect_gui) or function() end
+
+    local AUTO_SHOOT_ZONES = {
+        "Head",
+        "Neck",
+        "Body",
+        "Left Arm",
+        "Right Arm",
+        "Left Legs",
+        "Right Legs",
+    }
+
+    local autoShoot = {
+        enabled = false,
+        range = 400,
+        loopBound = false,
+        suppressRecoil = false,
+        triggerHeld = false,
+        firePending = false,
+        pendingState = nil,
+        pendingStats = nil,
+        lastTapAt = 0,
+        lastReloadAt = 0,
+        inputService = nil,
+        lastInputTry = 0,
+        vehicleService = nil,
+        lastVehicleTry = 0,
+        weaponStateTable = nil,
+        lastWeaponStateTry = 0,
+        hookedCam = nil,
+        hookedVehicle = nil,
+    }
 
     local function dropdownFirst(valueOrTable)
         if type(valueOrTable) == "table" then
@@ -1525,11 +1557,364 @@ local function createMainTab()
         return true
     end
 
+    local function resolveInputClientService()
+        if autoShoot.inputService ~= nil then
+            return autoShoot.inputService
+        end
+        local now = os.clock()
+        if now - autoShoot.lastInputTry < 1 then
+            return nil
+        end
+        autoShoot.lastInputTry = now
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local core = systems and systems:FindFirstChild("Core")
+        local inputSys = core and core:FindFirstChild("InputSystem")
+        local pkg = inputSys and inputSys:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("InputClientService")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" and type(mod.trigger) == "function" then
+                autoShoot.inputService = mod
+                return mod
+            end
+        end
+        return nil
+    end
+
+    local function resolveVehicleClientService()
+        if autoShoot.vehicleService ~= nil then
+            return autoShoot.vehicleService
+        end
+        local now = os.clock()
+        if now - autoShoot.lastVehicleTry < 1 then
+            return nil
+        end
+        autoShoot.lastVehicleTry = now
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local gameplay = systems and systems:FindFirstChild("Gameplay")
+        local vehSys = gameplay and gameplay:FindFirstChild("VehicleSystem")
+        local pkg = vehSys and vehSys:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("VehicleClientService")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" then
+                autoShoot.vehicleService = mod
+                return mod
+            end
+        end
+        return nil
+    end
+
+    local function ensureNoRecoilHooks(camService)
+        if camService and autoShoot.hookedCam ~= camService then
+            autoShoot.hookedCam = camService
+            for _, methodName in ipairs({ "addRecoil", "kick", "shake" }) do
+                local origFn = camService[methodName]
+                if type(origFn) == "function" then
+                    camService[methodName] = function(...)
+                        if autoShoot.suppressRecoil then
+                            return
+                        end
+                        return origFn(...)
+                    end
+                end
+            end
+        end
+
+        local vehService = resolveVehicleClientService()
+        if vehService and autoShoot.hookedVehicle ~= vehService then
+            autoShoot.hookedVehicle = vehService
+            local origVehRecoil = vehService.addRecoil
+            if type(origVehRecoil) == "function" then
+                vehService.addRecoil = function(...)
+                    if autoShoot.suppressRecoil then
+                        return
+                    end
+                    return origVehRecoil(...)
+                end
+            end
+        end
+    end
+
+    local function suppressWeaponBloomAndRecoil(wcs)
+        if not wcs then
+            return
+        end
+        local stateTbl = autoShoot.weaponStateTable
+        if not stateTbl then
+            local now = os.clock()
+            if now - autoShoot.lastWeaponStateTry >= 1 then
+                autoShoot.lastWeaponStateTry = now
+                local getupvaluesFn = (debug and debug.getupvalues) or getupvalues
+                if type(getupvaluesFn) == "function" and type(wcs.getStats) == "function" then
+                    local okUps, ups = pcall(getupvaluesFn, wcs.getStats)
+                    if okUps and type(ups) == "table" then
+                        for _, val in pairs(ups) do
+                            if type(val) == "table" and type(val.bloom) == "number" and type(val.sprayCount) == "number" then
+                                autoShoot.weaponStateTable = val
+                                stateTbl = val
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if stateTbl then
+            stateTbl.bloom = 0
+            stateTbl.recoilAccum = 0
+            stateTbl.recovering = 0
+            stateTbl.hDrift = 0
+        end
+    end
+
+    local function releaseAutoShootTrigger()
+        autoShoot.suppressRecoil = false
+        autoShoot.firePending = false
+        autoShoot.pendingState = nil
+        autoShoot.pendingStats = nil
+        if not autoShoot.triggerHeld then
+            return
+        end
+        autoShoot.triggerHeld = false
+
+        local userHoldingLmb = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        if userHoldingLmb then
+            return
+        end
+
+        local inputSvc = resolveInputClientService()
+        if inputSvc and type(inputSvc.trigger) == "function" then
+            pcall(inputSvc.trigger, "Fire", "End")
+        elseif type(mouse1release) == "function" then
+            pcall(mouse1release)
+        end
+    end
+
+    local function fireAutoShootTrigger(state, stats)
+        local inputSvc = resolveInputClientService()
+        local wcs = resolveWeaponClientService()
+        local mode = state and state.fireMode
+        local isSemiOrBurst = (mode == "Single" or mode == "Burst" or (stats and stats.boltAction == true))
+
+        if inputSvc and type(inputSvc.trigger) == "function" then
+            if isSemiOrBurst then
+                local now = os.clock()
+                local wants = false
+                if wcs and type(wcs.wantsFire) == "function" then
+                    local okWants, res = pcall(wcs.wantsFire)
+                    wants = okWants and res == true
+                end
+                if not wants and (now - autoShoot.lastTapAt) >= 0.04 then
+                    autoShoot.lastTapAt = now
+                    autoShoot.triggerHeld = false
+                    pcall(inputSvc.trigger, "Fire", "Tap")
+                end
+            else
+                local wants = false
+                if wcs and type(wcs.wantsFire) == "function" then
+                    local okWants, res = pcall(wcs.wantsFire)
+                    wants = okWants and res == true
+                end
+                if not autoShoot.triggerHeld or not wants then
+                    autoShoot.triggerHeld = true
+                    pcall(inputSvc.trigger, "Fire", "Begin")
+                end
+            end
+        elseif type(mouse1press) == "function" then
+            if not autoShoot.triggerHeld then
+                autoShoot.triggerHeld = true
+                pcall(mouse1press)
+            end
+        end
+    end
+
+    local function canRunAutoShootNow(localCharacter, camService)
+        if not autoShoot.enabled then
+            return false
+        end
+        if UserInputService:GetFocusedTextBox() ~= nil then
+            return false
+        end
+        if not (localCharacter and localCharacter.Parent) then
+            return false
+        end
+        if
+            localCharacter:GetAttribute("Eliminated") == true
+            or localCharacter:GetAttribute("Knocked") == true
+            or localCharacter:GetAttribute("Deploy") ~= nil
+            or localCharacter:GetAttribute("UsingItem") ~= nil
+        then
+            return false
+        end
+        local humanoid = localCharacter:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then
+            return false
+        end
+
+        if camService then
+            if type(camService.isLookFrozen) == "function" then
+                local okFrozen, frozen = pcall(camService.isLookFrozen)
+                if okFrozen and frozen then
+                    return false
+                end
+            end
+            if type(camService.getMode) == "function" then
+                local okMode, mode = pcall(camService.getMode)
+                if okMode and (mode == "Lobby" or mode == "Spectate" or mode == "Deploy") then
+                    return false
+                end
+            end
+            if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
+                return false
+            end
+        end
+
+        local inputSvc = resolveInputClientService()
+        if inputSvc and type(inputSvc.getContext) == "function" then
+            local okCtx, ctx = pcall(inputSvc.getContext)
+            if okCtx and ctx ~= "Game" and ctx ~= "Vehicle" then
+                return false
+            end
+        end
+
+        return true
+    end
+
+    local function getAutoShootReadyWeapon(localCharacter)
+        local wcs = resolveWeaponClientService()
+        if not wcs then
+            return nil, nil
+        end
+        local okStats, stats = pcall(wcs.getStats)
+        if not okStats or type(stats) ~= "table" or stats.isGun ~= true or stats.flare == true then
+            return nil, nil
+        end
+        local okState, state = pcall(wcs.getState)
+        if not okState or type(state) ~= "table" then
+            return nil, nil
+        end
+        if state.equipping == true then
+            return nil, nil
+        end
+        if localCharacter:GetAttribute("InVehicle") == true and localCharacter:GetAttribute("VehicleSeat") == 1 and state.slot ~= "Pistol" then
+            return nil, nil
+        end
+        local isShellReload = type(stats.reload) == "table" and stats.reload.Shell == true
+        if state.reloading == true and not isShellReload then
+            return nil, nil
+        end
+        local ammo = tonumber(state.ammo) or 0
+        if ammo <= 0 then
+            local reserve = tonumber(state.reserve) or 0
+            local now = os.clock()
+            if reserve > 0 and state.reloading ~= true and type(wcs.reload) == "function" and (now - autoShoot.lastReloadAt) >= 1.0 then
+                autoShoot.lastReloadAt = now
+                pcall(wcs.reload)
+            end
+            return nil, nil
+        end
+        return state, stats
+    end
+
+    local function resolveAutoShootTargetPos(enemyModel, camPos, localCharacter, camService)
+        if string.lower(tostring(aimbotTargetPart or "head")) == "nearest" then
+            local bestPos = nil
+            local bestDist = math.huge
+            for i = 1, #AUTO_SHOOT_ZONES do
+                local pos = getTargetPartPosition(enemyModel, AUTO_SHOOT_ZONES[i])
+                if pos then
+                    local dist = (pos - camPos).Magnitude
+                    if dist < bestDist and (not aimbotWallCheck or isTargetVisible(camPos, pos, enemyModel, localCharacter, camService)) then
+                        bestDist = dist
+                        bestPos = pos
+                    end
+                end
+            end
+            return bestPos, bestDist
+        end
+
+        local pos = getTargetPartPosition(enemyModel, aimbotTargetPart)
+        if not pos then
+            return nil, math.huge
+        end
+        local dist = (pos - camPos).Magnitude
+        if aimbotWallCheck and not isTargetVisible(camPos, pos, enemyModel, localCharacter, camService) then
+            return nil, math.huge
+        end
+        return pos, dist
+    end
+
+    local function resolveAutoShootTarget(localCharacter, camPos, camService)
+        local maxRange = math.min(autoShoot.range, AIMBOT_MAX_DISTANCE)
+        local bestModel = nil
+        local bestPos = nil
+        local bestDist = maxRange
+
+        for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter)) do
+            local root = enemyModel:FindFirstChild("HumanoidRootPart")
+                or enemyModel.PrimaryPart
+                or enemyModel:FindFirstChild("Torso")
+                or enemyModel:FindFirstChild("Head")
+            local roughDist = root and root:IsA("BasePart") and (root.Position - camPos).Magnitude or nil
+            if not roughDist or roughDist <= (bestDist + 10) then
+                local pos, dist = resolveAutoShootTargetPos(enemyModel, camPos, localCharacter, camService)
+                if pos and dist > 1 and dist <= bestDist then
+                    bestDist = dist
+                    bestModel = enemyModel
+                    bestPos = pos
+                end
+            end
+        end
+
+        return bestModel, bestPos
+    end
+
+    local function applyAimDirection(camService, camPos, dir, compensatedTargetPos)
+        local useNativeAngles = false
+        if camService and type(camService.setViewAngles) == "function" then
+            local mode = nil
+            if type(camService.getMode) == "function" then
+                local okMode, currentMode = pcall(camService.getMode)
+                if okMode then
+                    mode = currentMode
+                end
+            end
+            if mode == nil or CHARACTER_CAMERA_MODES[mode] then
+                local targetYaw = math.deg(math.atan2(-dir.X, -dir.Z))
+                local targetPitch = math.deg(math.asin(math.clamp(dir.Y, -1, 1)))
+
+                if type(camService.getKick) == "function" then
+                    local okKick, kick = pcall(camService.getKick)
+                    if okKick and typeof(kick) == "Vector3" then
+                        targetPitch = targetPitch - kick.X
+                        targetYaw = targetYaw + kick.Y
+                    end
+                end
+
+                local okSet = pcall(camService.setViewAngles, targetYaw, targetPitch)
+                if okSet then
+                    useNativeAngles = true
+                end
+            end
+        end
+
+        if not useNativeAngles then
+            local aimDist = math.max((compensatedTargetPos - camPos).Magnitude, 1)
+            pendingFallbackTargetPos = camPos + dir * aimDist
+        end
+    end
+
     local function stepAimbotPre()
         pendingFallbackTargetPos = nil
 
         local camera = Workspace.CurrentCamera
         if not camera then
+            releaseAutoShootTrigger()
             lockedTargetModel = nil
             aimHumanizer:reset(true)
             return
@@ -1537,6 +1922,36 @@ local function createMainTab()
 
         local localCharacter = resolveLocalCharacter()
         local camService = resolveCameraClientService()
+
+        -- Auto Shoot with Aimbot: instant lock onto nearest valid enemy with no recoil,
+        -- honoring Target, Ignore Behind Objects, Bullet Drop, and Movement Prediction,
+        -- while ignoring Target Priority, humanizer settings, and FOV.
+        if autoShoot.enabled then
+            if canRunAutoShootNow(localCharacter, camService) then
+                local weaponState, weaponStats = getAutoShootReadyWeapon(localCharacter)
+                if weaponState and weaponStats then
+                    local camPos = getAimCameraRay(camService, camera)
+                    local autoModel, autoPos = resolveAutoShootTarget(localCharacter, camPos, camService)
+                    if autoModel and autoPos then
+                        local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, autoPos, autoModel)
+                        if aimDir then
+                            ensureNoRecoilHooks(camService)
+                            autoShoot.suppressRecoil = true
+                            suppressWeaponBloomAndRecoil(resolveWeaponClientService())
+                            applyAimDirection(camService, camPos, aimDir, compensatedTargetPos)
+                            autoShoot.firePending = true
+                            autoShoot.pendingState = weaponState
+                            autoShoot.pendingStats = weaponStats
+                            lockedTargetModel = nil
+                            aimHumanizer:reset(true)
+                            return
+                        end
+                    end
+                end
+            end
+            releaseAutoShootTrigger()
+        end
+
         if not canRunAimbotNow(localCharacter, camService) then
             lockedTargetModel = nil
             aimHumanizer:reset(true)
@@ -1560,62 +1975,42 @@ local function createMainTab()
             return
         end
 
-        local useNativeAngles = false
-        if camService and type(camService.setViewAngles) == "function" then
-            local mode = nil
-            if type(camService.getMode) == "function" then
-                local okMode, currentMode = pcall(camService.getMode)
-                if okMode then
-                    mode = currentMode
-                end
-            end
-            if mode == nil or CHARACTER_CAMERA_MODES[mode] then
-                local targetYaw = math.deg(math.atan2(-steeredDir.X, -steeredDir.Z))
-                local targetPitch = math.deg(math.asin(math.clamp(steeredDir.Y, -1, 1)))
-
-                if type(camService.getKick) == "function" then
-                    local okKick, kick = pcall(camService.getKick)
-                    if okKick and typeof(kick) == "Vector3" then
-                        targetPitch = targetPitch - kick.X
-                        targetYaw = targetYaw + kick.Y
-                    end
-                end
-
-                local okSet = pcall(camService.setViewAngles, targetYaw, targetPitch)
-                if okSet then
-                    useNativeAngles = true
-                end
-            end
-        end
-
-        if not useNativeAngles then
-            local aimDist = math.max((compensatedTargetPos - camPos).Magnitude, 1)
-            pendingFallbackTargetPos = camPos + steeredDir * aimDist
-        end
+        applyAimDirection(camService, camPos, steeredDir, compensatedTargetPos)
     end
 
     local function stepAimbotPost()
         local targetPos = pendingFallbackTargetPos
-        if not targetPos then
-            return
-        end
-        pendingFallbackTargetPos = nil
+        if targetPos then
+            pendingFallbackTargetPos = nil
 
-        local camera = Workspace.CurrentCamera
-        if not camera then
-            return
+            local camera = Workspace.CurrentCamera
+            if camera then
+                local camPos = camera.CFrame.Position
+                if (targetPos - camPos).Magnitude > 0.01 then
+                    camera.CFrame = CFrame.lookAt(camPos, targetPos)
+                end
+            end
         end
-        local camPos = camera.CFrame.Position
-        if (targetPos - camPos).Magnitude > 0.01 then
-            camera.CFrame = CFrame.lookAt(camPos, targetPos)
+
+        if autoShoot.firePending then
+            local state = autoShoot.pendingState
+            local stats = autoShoot.pendingStats
+            autoShoot.firePending = false
+            autoShoot.pendingState = nil
+            autoShoot.pendingStats = nil
+            if autoShoot.enabled and state and stats then
+                fireAutoShootTrigger(state, stats)
+            end
         end
     end
 
-    local function stopAimbotLoop()
+    local function stopCombatLoop()
+        releaseAutoShootTrigger()
         lockedTargetModel = nil
         pendingFallbackTargetPos = nil
         table.clear(targetVelTracker)
         aimHumanizer:reset(true)
+        autoShoot.loopBound = false
         pcall(function()
             RunService:UnbindFromRenderStep(AIMBOT_PRE_STEP_NAME)
         end)
@@ -1624,10 +2019,22 @@ local function createMainTab()
         end)
     end
 
-    local function startAimbotLoop()
-        stopAimbotLoop()
-        RunService:BindToRenderStep(AIMBOT_PRE_STEP_NAME, Enum.RenderPriority.Camera.Value, stepAimbotPre)
-        RunService:BindToRenderStep(AIMBOT_POST_STEP_NAME, Enum.RenderPriority.Camera.Value + 2, stepAimbotPost)
+    local function syncCombatLoop()
+        if aimbotEnabled or autoShoot.enabled then
+            if not autoShoot.loopBound then
+                autoShoot.loopBound = true
+                pcall(function()
+                    RunService:UnbindFromRenderStep(AIMBOT_PRE_STEP_NAME)
+                end)
+                pcall(function()
+                    RunService:UnbindFromRenderStep(AIMBOT_POST_STEP_NAME)
+                end)
+                RunService:BindToRenderStep(AIMBOT_PRE_STEP_NAME, Enum.RenderPriority.Camera.Value, stepAimbotPre)
+                RunService:BindToRenderStep(AIMBOT_POST_STEP_NAME, Enum.RenderPriority.Camera.Value + 2, stepAimbotPost)
+            end
+        else
+            stopCombatLoop()
+        end
     end
 
     MainTab:CreateSection("Aimbot")
@@ -1639,14 +2046,17 @@ local function createMainTab()
         Callback = function(enabled)
             aimbotEnabled = enabled == true
             updateFovCircleVisuals()
+            if not aimbotEnabled then
+                lockedTargetModel = nil
+                aimHumanizer:reset(true)
+            end
+            syncCombatLoop()
             if aimbotEnabled then
-                startAimbotLoop()
                 mountNotify({
                     Title = "Aimbot",
                     Content = "Enabled (hold RMB to lock on " .. aimbotTargetPart .. " inside FOV)",
                 })
             else
-                stopAimbotLoop()
                 mountNotify({
                     Title = "Aimbot",
                     Content = "Disabled",
@@ -1864,6 +2274,59 @@ local function createMainTab()
             if parsed then
                 aimbotFovLineWidth = math.clamp(parsed, 1, 10)
                 updateFovCircleVisuals()
+            end
+        end,
+    })
+
+    MainTab:CreateSection("Auto Shoot (Aimbot)")
+
+    local autoShootToggle = MainTab:CreateToggle({
+        Name = "Auto Shoot with Aimbot",
+        Content = "Auto-aims & shoots nearby enemies with no recoil (uses Target, Wall Check, Bullet Drop & Prediction)",
+        Flag = "dropzone_autoshoot_enabled",
+        CurrentValue = false,
+        Callback = function(enabled)
+            autoShoot.enabled = enabled == true
+            if autoShoot.enabled then
+                ensureNoRecoilHooks(resolveCameraClientService())
+            else
+                releaseAutoShootTrigger()
+            end
+            syncCombatLoop()
+            mountNotify({
+                Title = "Auto Shoot",
+                Content = autoShoot.enabled
+                    and ("Enabled (no recoil, target: " .. aimbotTargetPart .. ", range: " .. tostring(autoShoot.range) .. " st)")
+                    or "Disabled",
+            })
+        end,
+    })
+
+    MainTab:CreateKeybind({
+        Name = "Auto Shoot Hotkey",
+        Content = "Toggle Auto Shoot with Aimbot on/off (click to change, Backspace to clear)",
+        Flag = "dropzone_autoshoot_hotkey",
+        CurrentKeybind = "Y",
+        IgnoreGameProcessed = true,
+        Callback = function()
+            if autoShootToggle and type(autoShootToggle.Set) == "function" then
+                autoShootToggle:Set(not autoShoot.enabled)
+            end
+        end,
+    })
+
+    MainTab:CreateSlider({
+        Name = "Auto Shoot Range",
+        Content = "Max distance to auto-acquire and shoot nearby enemies",
+        Flag = "dropzone_autoshoot_range",
+        Range = { 50, 2800 },
+        Increment = 25,
+        Suffix = " st",
+        CurrentValue = autoShoot.range,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                autoShoot.range = math.clamp(parsed, 50, 2800)
             end
         end,
     })
@@ -2247,6 +2710,241 @@ local function createMainTab()
     setupRadarSection()
 end
 createMainTab()
+
+-- */  ESP Tab  /* --
+local function createEspTab()
+    local EspTab = Window:CreateTab("ESP", "eye")
+
+    if type(localPlayerTabHandle) == "table" and type(localPlayerTabHandle.mountEspSection) == "function" then
+        localPlayerTabHandle.mountEspSection(EspTab, "Player & Bot ESP")
+    end
+
+    local cfg = {
+        backpack3 = false,
+        helmet3 = false,
+        vest3 = false,
+        flareGun = false,
+        airDrop = false,
+        showDistance = true,
+        highlightModels = false,
+        maxDistance = 1500,
+    }
+
+    local espMod = nil
+    local espCtrl = nil
+    local loadingEsp = false
+
+    local function parseSliderNumber(value)
+        local n = tonumber(value)
+        if not n and type(value) == "table" then
+            n = tonumber(value[1])
+        end
+        return n
+    end
+
+    local function loadDropzoneEspMod()
+        if espMod then
+            return espMod
+        end
+
+        local loadFn = shared.__sempatpanick_load_function_module
+        if type(loadFn) == "function" then
+            local okMod, mod = pcall(loadFn, "games/dropzone_esp")
+            if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                espMod = mod
+                return mod
+            end
+        end
+
+        local okReq, mod = pcall(function()
+            return require("../../functions/games/dropzone_esp")
+        end)
+        if okReq and type(mod) == "table" and type(mod.create) == "function" then
+            espMod = mod
+            return mod
+        end
+
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/games/dropzone_esp.lua")
+        end)
+        if not okHttp or type(source) ~= "string" or #source < 32 then
+            warn("[Dropzone ESP] HttpGet failed:", tostring(source))
+            return nil
+        end
+
+        source = stripSourceBom(source)
+        local compile = loadstring or load
+        if type(compile) ~= "function" then
+            warn("[Dropzone ESP] loadstring/load unavailable")
+            return nil
+        end
+
+        local chunk, compileErr = compile(source, "functions/games/dropzone_esp")
+        if type(chunk) ~= "function" then
+            warn("[Dropzone ESP] compile failed:", tostring(compileErr))
+            return nil
+        end
+
+        local okRun, loaded = pcall(chunk)
+        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+            warn("[Dropzone ESP] module execute failed:", tostring(loaded))
+            return nil
+        end
+
+        espMod = loaded
+        return loaded
+    end
+
+    local function ensureEspCtrl()
+        if espCtrl then
+            return espCtrl
+        end
+        if loadingEsp then
+            local waitStart = os.clock()
+            while loadingEsp and (os.clock() - waitStart) < 8 do
+                task.wait(0.05)
+            end
+            return espCtrl
+        end
+
+        loadingEsp = true
+        local mod = loadDropzoneEspMod()
+        if mod then
+            local okNew, ctrl = pcall(mod.create, cfg)
+            if okNew and type(ctrl) == "table" then
+                espCtrl = ctrl
+            else
+                warn("[Dropzone ESP] controller init failed:", tostring(ctrl))
+            end
+        end
+        loadingEsp = false
+        return espCtrl
+    end
+
+    local function syncLootEsp()
+        task.spawn(function()
+            local ctrl = ensureEspCtrl()
+            if ctrl and type(ctrl.sync) == "function" then
+                ctrl.sync()
+            end
+        end)
+    end
+
+    EspTab:CreateSection("Loot & Air Drop ESP")
+
+    EspTab:CreateToggle({
+        Name = "Backpack Lv3 ESP",
+        Content = "Shows Level 3 Backpacks across the map",
+        Flag = "dropzone_esp_backpack3",
+        CurrentValue = cfg.backpack3,
+        Callback = function(enabled)
+            cfg.backpack3 = enabled == true
+            syncLootEsp()
+        end,
+    })
+
+    EspTab:CreateToggle({
+        Name = "Helmet Lv3 ESP",
+        Content = "Shows Level 3 Altyn Helmets across the map",
+        Flag = "dropzone_esp_helmet3",
+        CurrentValue = cfg.helmet3,
+        Callback = function(enabled)
+            cfg.helmet3 = enabled == true
+            syncLootEsp()
+        end,
+    })
+
+    EspTab:CreateToggle({
+        Name = "Vest Lv3 ESP",
+        Content = "Shows Level 3 Military Vests across the map",
+        Flag = "dropzone_esp_vest3",
+        CurrentValue = cfg.vest3,
+        Callback = function(enabled)
+            cfg.vest3 = enabled == true
+            syncLootEsp()
+        end,
+    })
+
+    EspTab:CreateToggle({
+        Name = "Flare Gun ESP",
+        Content = "Shows Flare Guns across the map",
+        Flag = "dropzone_esp_flare_gun",
+        CurrentValue = cfg.flareGun,
+        Callback = function(enabled)
+            cfg.flareGun = enabled == true
+            syncLootEsp()
+        end,
+    })
+
+    EspTab:CreateToggle({
+        Name = "Air Drop ESP",
+        Content = "Shows Supply Drops map-wide (Dropping, Landed, or Empty)",
+        Flag = "dropzone_esp_airdrop",
+        CurrentValue = cfg.airDrop,
+        Callback = function(enabled)
+            cfg.airDrop = enabled == true
+            syncLootEsp()
+        end,
+    })
+
+    EspTab:CreateToggle({
+        Name = "Show Loot Distance",
+        Flag = "dropzone_esp_loot_distance",
+        CurrentValue = cfg.showDistance,
+        Callback = function(enabled)
+            cfg.showDistance = enabled == true
+            if espCtrl and type(espCtrl.refresh) == "function" then
+                espCtrl.refresh()
+            end
+        end,
+    })
+
+    EspTab:CreateToggle({
+        Name = "Highlight Nearby Models",
+        Content = "Adds 3D highlight to up to 8 closest streamed loot / air drop models",
+        Flag = "dropzone_esp_loot_highlight",
+        CurrentValue = cfg.highlightModels,
+        Callback = function(enabled)
+            cfg.highlightModels = enabled == true
+            if espCtrl and type(espCtrl.refresh) == "function" then
+                espCtrl.refresh()
+            end
+        end,
+    })
+
+    EspTab:CreateSlider({
+        Name = "Loot ESP Max Distance",
+        Content = "Set to 4000 for unlimited range (Air Drops are always map-wide)",
+        Flag = "dropzone_esp_loot_max_dist",
+        Range = { 100, 4000 },
+        Increment = 50,
+        Suffix = " st",
+        CurrentValue = cfg.maxDistance,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                cfg.maxDistance = math.clamp(parsed, 100, 4000)
+                if espCtrl and type(espCtrl.refresh) == "function" then
+                    espCtrl.refresh()
+                end
+            end
+        end,
+    })
+
+    -- Pre-initialize remote listeners early so LootSync and SupplyMarker events are captured immediately.
+    task.defer(function()
+        local ctrl = ensureEspCtrl()
+        if ctrl then
+            if type(ctrl.initListeners) == "function" then
+                ctrl.initListeners()
+            end
+            if type(ctrl.sync) == "function" then
+                ctrl.sync()
+            end
+        end
+    end)
+end
+createEspTab()
 
 -- */  Audio Tab  /* --
 local function createAudioTab()

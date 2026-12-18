@@ -32,6 +32,7 @@
       checkInterval = 0.04,
     }
     extendEspSection = function(LocalPlayerTab, ctx) end  -- optional custom UI inside ESP section
+    deferEspSection = true  -- optional; omit ESP section from Local Player tab and mount later via handle.mountEspSection(targetTab, title)
 
   Flag suffixes (when flagsPrefix is set):
     antiAfk, infiniteJump, noClip, fly, freeCamera, cameraPenetrate, centerShiftLock,
@@ -750,7 +751,14 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             mountNotify({ Title = "Jump Height", Content = "Set to " .. tostring(humanoid.JumpHeight) })
         end
     })
-    LocalPlayerTab:CreateSection("ESP")
+    local espSectionMounted = false
+    local function mountEspSection(targetTab, sectionTitle)
+        if espSectionMounted then
+            return
+        end
+        espSectionMounted = true
+        local LocalPlayerTab = targetTab or LocalPlayerTab
+    LocalPlayerTab:CreateSection(sectionTitle or "ESP")
     local espNamesEnabled = false
     local espDistanceEnabled = false
     local espCharacterEnabled = false
@@ -1467,6 +1475,10 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             refreshEsp = espApplyForAllPlayers,
         })
     end
+    end
+    if options.deferEspSection ~= true then
+        mountEspSection(LocalPlayerTab, "ESP")
+    end
     LocalPlayerTab:CreateSection("Players Info")
     local infoPlayerList = {}
     local infoPlayerDisplayNames = {}
@@ -2120,6 +2132,10 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             end
         end
     end
+    return {
+        tab = LocalPlayerTab,
+        mountEspSection = mountEspSection,
+    }
 end
 
 return createLocalPlayerTab
