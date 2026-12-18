@@ -1717,6 +1717,422 @@ function SempatLibrary:Notify(opts)
 	return toast
 end
 
+function SempatLibrary._resolveKeyCode(keyInput)
+	if keyInput == nil or keyInput == false or keyInput == true then
+		return nil, "None"
+	end
+	if typeof(keyInput) == "EnumItem" and keyInput.EnumType == Enum.KeyCode then
+		if keyInput == Enum.KeyCode.Unknown then
+			return nil, "None"
+		end
+		return keyInput, keyInput.Name
+	end
+	if type(keyInput) ~= "string" then
+		return nil, "None"
+	end
+	local trimmed = trimText(keyInput)
+	if trimmed == "" or string.lower(trimmed) == "none" then
+		return nil, "None"
+	end
+	trimmed = trimmed:gsub("^Enum%.KeyCode%.", "")
+	local okDirect, directItem = pcall(function()
+		return Enum.KeyCode[trimmed]
+	end)
+	if okDirect and typeof(directItem) == "EnumItem" and directItem ~= Enum.KeyCode.Unknown then
+		return directItem, directItem.Name
+	end
+	local lowerTarget = string.lower(trimmed)
+	for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
+		if item ~= Enum.KeyCode.Unknown and string.lower(item.Name) == lowerTarget then
+			return item, item.Name
+		end
+	end
+	return nil, "None"
+end
+
+function SempatLibrary._formatKeybindLabel(keyName)
+	if type(keyName) ~= "string" or keyName == "" or keyName == "None" then
+		return "None"
+	end
+	local aliases = {
+		RightShift = "RShift",
+		LeftShift = "LShift",
+		RightControl = "RCtrl",
+		LeftControl = "LCtrl",
+		RightAlt = "RAlt",
+		LeftAlt = "LAlt",
+		Return = "Enter",
+	}
+	return aliases[keyName] or keyName
+end
+
+function SempatLibrary._parseMergedKeybindOptions(props, allowMainFlagFallback)
+	if type(props) ~= "table" or props.Keybind == false then
+		return nil
+	end
+	if props.Keybind == nil and props.CurrentKeybind == nil and props.KeybindFlag == nil then
+		return nil
+	end
+
+	local kbTable = type(props.Keybind) == "table" and props.Keybind or nil
+	local initialKey
+	if kbTable then
+		initialKey = kbTable.CurrentKeybind
+		if initialKey == nil then
+			initialKey = kbTable.Default
+		end
+		if initialKey == nil then
+			initialKey = kbTable.Value
+		end
+		if initialKey == nil then
+			initialKey = kbTable.Key
+		end
+	else
+		initialKey = props.Keybind
+		if initialKey == nil then
+			initialKey = props.CurrentKeybind
+		end
+	end
+
+	local flagName
+	local explicitFlag = (kbTable and kbTable.Flag ~= nil) and kbTable.Flag or props.KeybindFlag
+	if explicitFlag == false then
+		flagName = nil
+	elseif type(explicitFlag) == "string" and explicitFlag ~= "" then
+		flagName = explicitFlag
+	elseif allowMainFlagFallback and type(props.Flag) == "string" and props.Flag ~= "" then
+		flagName = props.Flag
+	elseif not allowMainFlagFallback and type(props.Flag) == "string" and props.Flag ~= "" then
+		flagName = props.Flag .. "_keybind"
+	end
+
+	local holdToInteract = (kbTable and kbTable.HoldToInteract == true) or props.HoldToInteract == true
+	local ignoreGameProcessed = (kbTable and kbTable.IgnoreGameProcessed == true) or props.IgnoreGameProcessed == true
+	local onChange = (kbTable and (kbTable.OnChange or kbTable.ChangedCallback or kbTable.Callback))
+		or props.OnKeybindChange
+		or props.KeybindCallback
+		or props.KeybindChangedCallback
+
+	return {
+		initialKey = initialKey,
+		flagName = flagName,
+		holdToInteract = holdToInteract,
+		ignoreGameProcessed = ignoreGameProcessed,
+		onChange = onChange,
+		listenText = (kbTable and kbTable.ListenText) or props.KeybindListenText or "Press...",
+	}
+end
+
+function SempatLibrary._createUnifiedKeybindCapsule(parent, options)
+	options = options or {}
+	local height = options.height or 30
+	local cornerRadius = options.cornerRadius or 10
+	local keyHeight = options.keyHeight or 24
+	local minKeyW = options.minKeyWidth or 38
+	local maxKeyW = options.maxKeyWidth or 78
+	local padX = options.padX or 3
+	local padRight = options.padRight or padX
+	local gap = options.gap or 5
+	local strokeTransparency = options.strokeTransparency or 0.4
+
+	local capsule = new("Frame", {
+		Name = "KeybindCapsule",
+		BackgroundColor3 = THEME.dropdownSearch,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.new(0, 0, 0, height),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Parent = parent,
+	})
+	corner(capsule, cornerRadius)
+	local capsuleStroke = stroke(capsule, THEME.stroke, strokeTransparency)
+	padding(capsule, 0, 0, padX, padRight)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, gap),
+		Parent = capsule,
+	})
+
+	local keyButton = new("TextButton", {
+		Name = "KeybindButton",
+		BackgroundColor3 = THEME.cardHover,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0, 0, 0, keyHeight),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextColor3 = THEME.muted,
+		Text = "None",
+		AutoButtonColor = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		LayoutOrder = 1,
+		Parent = capsule,
+	})
+	corner(keyButton, 6)
+	padding(keyButton, 0, 0, 7, 7)
+	new("UISizeConstraint", {
+		MinSize = Vector2.new(minKeyW, keyHeight),
+		MaxSize = Vector2.new(maxKeyW, keyHeight),
+		Parent = keyButton,
+	})
+
+	local divider = new("Frame", {
+		Name = "Divider",
+		BackgroundColor3 = THEME.stroke,
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(1, 16),
+		LayoutOrder = 2,
+		Parent = capsule,
+	})
+
+	local function applyCapsuleVisuals(state)
+		if not capsule.Parent then
+			return
+		end
+		capsule.BackgroundColor3 = THEME.dropdownSearch
+		divider.BackgroundColor3 = THEME.stroke
+		keyButton.Text = state.displayText
+		if state.listening then
+			keyButton.TextColor3 = appliedAccentColor
+			keyButton.BackgroundColor3 = THEME.cardHover
+			keyButton.BackgroundTransparency = 0
+			capsuleStroke.Color = appliedAccentColor
+			capsuleStroke.Transparency = 0.15
+		else
+			keyButton.TextColor3 = state.keyCode and THEME.text or THEME.muted
+			keyButton.BackgroundColor3 = THEME.cardHover
+			keyButton.BackgroundTransparency = state.hovered and 0 or 1
+			capsuleStroke.Color = THEME.stroke
+			capsuleStroke.Transparency = strokeTransparency
+		end
+	end
+
+	return capsule, keyButton, applyCapsuleVisuals
+end
+
+function SempatLibrary._attachKeybind(options)
+	local GuiService = getService("GuiService")
+	local host = options.host
+	local button = options.button
+	local element = options.element
+	local props = options.props or {}
+	local config = options.config or {}
+	local applyVisualsCb = options.applyVisuals
+	local onTrigger = options.onTrigger
+
+	local currentKeyCode, currentKeyName = SempatLibrary._resolveKeyCode(config.initialKey)
+	local listening = false
+	local hovered = false
+	local holdConn
+
+	local controller = {
+		CurrentKeybind = currentKeyName,
+		Type = "Keybind",
+	}
+
+	local function refreshVisuals()
+		if not button or not button.Parent then
+			return
+		end
+		local displayText = listening and (config.listenText or "Press...")
+			or SempatLibrary._formatKeybindLabel(currentKeyName)
+		if type(applyVisualsCb) == "function" then
+			applyVisualsCb({
+				listening = listening,
+				hovered = hovered,
+				keyCode = currentKeyCode,
+				keyName = currentKeyName,
+				displayText = displayText,
+			})
+		end
+	end
+
+	local function stopListening()
+		if not listening then
+			return
+		end
+		listening = false
+		if SempatLibrary._activeKeybindCancel == stopListening then
+			SempatLibrary._activeKeybindCancel = nil
+			SempatLibrary._listeningKeybind = false
+		end
+		refreshVisuals()
+	end
+
+	function controller:GetValue()
+		return controller.CurrentKeybind
+	end
+
+	function controller:RefreshVisuals()
+		refreshVisuals()
+	end
+
+	function controller:Set(newKey, skipCallback)
+		stopListening()
+		local nextCode, nextName = SempatLibrary._resolveKeyCode(newKey)
+		currentKeyCode = nextCode
+		currentKeyName = nextName
+		controller.CurrentKeybind = currentKeyName
+		if element then
+			element.CurrentKeybind = currentKeyName
+		end
+		refreshVisuals()
+		if skipCallback ~= true and type(config.onChange) == "function" then
+			safeCallback(config.onChange, currentKeyName, currentKeyCode)
+		end
+	end
+
+	function controller:SetValue(newKey, skipCallback)
+		controller:Set(newKey, skipCallback)
+	end
+
+	connectSignal(button.MouseEnter, function()
+		hovered = true
+		refreshVisuals()
+	end)
+	connectSignal(button.MouseLeave, function()
+		hovered = false
+		refreshVisuals()
+	end)
+	connectSignal(button.Activated, function()
+		if listening then
+			stopListening()
+			return
+		end
+		if type(SempatLibrary._activeKeybindCancel) == "function" then
+			pcall(SempatLibrary._activeKeybindCancel)
+		end
+		listening = true
+		SempatLibrary._listeningKeybind = true
+		SempatLibrary._activeKeybindCancel = stopListening
+		refreshVisuals()
+	end)
+
+	local inputConn
+	inputConn = connectSignal(UserInputService.InputBegan, function(input, processed)
+		if not host or not host.Parent then
+			stopListening()
+			if holdConn then
+				holdConn:Disconnect()
+				holdConn = nil
+			end
+			if inputConn then
+				inputConn:Disconnect()
+				inputConn = nil
+			end
+			return
+		end
+
+		if listening then
+			if input.UserInputType ~= Enum.UserInputType.Keyboard then
+				return
+			end
+			if input.KeyCode == Enum.KeyCode.Unknown then
+				return
+			end
+			SempatLibrary._lastCapturedInput = input
+			task.defer(function()
+				if SempatLibrary._lastCapturedInput == input then
+					SempatLibrary._lastCapturedInput = nil
+				end
+			end)
+			if input.KeyCode == Enum.KeyCode.Escape then
+				stopListening()
+				return
+			end
+			if input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Delete then
+				controller:Set("None")
+				return
+			end
+			controller:Set(input.KeyCode)
+			return
+		end
+
+		if SempatLibrary._listeningKeybind or SempatLibrary._lastCapturedInput == input then
+			return
+		end
+		if not currentKeyCode then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+		if input.KeyCode ~= currentKeyCode then
+			return
+		end
+		if UserInputService:GetFocusedTextBox() ~= nil then
+			return
+		end
+		if GuiService and GuiService.MenuIsOpen then
+			return
+		end
+		if processed and not config.ignoreGameProcessed then
+			return
+		end
+
+		if config.holdToInteract then
+			if holdConn then
+				holdConn:Disconnect()
+				holdConn = nil
+			end
+			holdConn = connectSignal(input.Changed, function(prop)
+				if prop == "UserInputState" and input.UserInputState == Enum.UserInputState.End then
+					if holdConn then
+						holdConn:Disconnect()
+						holdConn = nil
+					end
+					if type(onTrigger) == "function" then
+						onTrigger(false)
+					end
+				end
+			end)
+			if type(onTrigger) == "function" then
+				onTrigger(true)
+			end
+		elseif type(onTrigger) == "function" then
+			onTrigger(currentKeyName)
+		end
+	end)
+
+	connectSignal(host.Destroying, function()
+		stopListening()
+		if holdConn then
+			holdConn:Disconnect()
+			holdConn = nil
+		end
+		if inputConn then
+			inputConn:Disconnect()
+			inputConn = nil
+		end
+	end)
+
+	registerThemeRefresher(refreshVisuals)
+	registerAccentRefresher(refreshVisuals)
+
+	if element then
+		element.Keybind = controller
+		element.CurrentKeybind = currentKeyName
+		function element:SetKeybind(newKey, skipCallback)
+			controller:Set(newKey, skipCallback)
+		end
+		function element:GetKeybind()
+			return controller.CurrentKeybind
+		end
+	end
+
+	if config.flagName and not props.Ext then
+		registerFlag(config.flagName, controller)
+	end
+
+	refreshVisuals()
+	return controller
+end
+
 local function createToggleSwitch(parent, initial)
 	local track = new("TextButton", {
 		Name = "ToggleTrack",
@@ -1757,9 +2173,36 @@ local function createToggleSwitch(parent, initial)
 end
 
 local function buildToggle(contentParent, props, scrollFrame)
+	props = props or {}
+	local keybindConfig = SempatLibrary._parseMergedKeybindOptions(props, false)
 	local card, _, _, right = createElementCard(contentParent, props.Name or props.Title, props.Content or props.Desc)
 	local value = props.CurrentValue == true or props.Value == true
-	local track, applyState = createToggleSwitch(right, value)
+	local trackParent = right
+	local keyButton
+	local applyCapsuleVisuals
+
+	if keybindConfig then
+		local capsule
+		capsule, keyButton, applyCapsuleVisuals = SempatLibrary._createUnifiedKeybindCapsule(right, {
+			height = 30,
+			cornerRadius = 10,
+			keyHeight = 24,
+			minKeyWidth = 38,
+			maxKeyWidth = 78,
+			padX = 3,
+			padRight = 4,
+			gap = 5,
+			strokeTransparency = 0.4,
+		})
+		trackParent = capsule
+	end
+
+	local track, applyState = createToggleSwitch(trackParent, value)
+	if keybindConfig then
+		track.AnchorPoint = Vector2.new(0, 0)
+		track.Position = UDim2.new(0, 0, 0, 0)
+		track.LayoutOrder = 3
+	end
 	applyState(value, false)
 
 	local element = {
@@ -1802,6 +2245,24 @@ local function buildToggle(contentParent, props, scrollFrame)
 
 	if props.Flag and not props.Ext then
 		registerFlag(props.Flag, element)
+	end
+
+	if keybindConfig and keyButton then
+		SempatLibrary._attachKeybind({
+			host = card,
+			button = keyButton,
+			element = element,
+			props = props,
+			config = keybindConfig,
+			applyVisuals = applyCapsuleVisuals,
+			onTrigger = function(triggerValue)
+				if keybindConfig.holdToInteract then
+					element:Set(triggerValue == true)
+				else
+					element:Set(not element.CurrentValue)
+				end
+			end,
+		})
 	end
 
 	scheduleCanvasUpdate(scrollFrame)
@@ -2278,7 +2739,7 @@ local function bindDropdownElementMethods(element, ctx)
 		if type(value) == "table" then
 			pick = value[1]
 		end
-		if pick == selected then
+		if dropdownOptionsEqual(pick, element.Value) then
 			return
 		end
 		setSelected(pick, fireCallback)
@@ -2618,31 +3079,79 @@ local function createDropdownMenuHost(button, props, filterText, populateOptions
 end
 
 local function buildDropdown(contentParent, props, scrollFrame)
+	props = props or {}
 	local options = props.Options or props.Values or {}
 	local isMulti, selected, selectedList = parseDropdownSelection(props, options)
+	local keybindConfig = SempatLibrary._parseMergedKeybindOptions(props, false)
 
-	local card, _, _, right = createElementCard(contentParent, props.Name or props.Title, props.Content or props.Desc)
+	local card, _, _, right = createElementCard(
+		contentParent,
+		props.Name or props.Title,
+		props.Content or props.Desc,
+		keybindConfig and 180 or nil
+	)
 
-	local button = new("TextButton", {
-		Name = "DropdownButton",
-		BackgroundColor3 = THEME.dropdownSearch,
-		BorderSizePixel = 0,
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, 0, 0.5, 0),
-		Size = UDim2.new(1, 0, 0, 32),
-		Font = Enum.Font.GothamMedium,
-		TextSize = 13,
-		TextColor3 = THEME.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = "  "
-			.. (isMulti and formatMultiDropdownText(selectedList) or tostring(selected or "Select")),
-		AutoButtonColor = false,
-		Parent = right,
-	})
-	corner(button, 8)
-	local buttonStroke = stroke(button, THEME.stroke, 0.45)
-	registerThemeTarget(button, "dropdownSearch")
-	registerThemeTarget(buttonStroke, "stroke")
+	local button
+	local menuAnchor
+	local keyButton
+	local applyCapsuleVisuals
+
+	if keybindConfig then
+		local capsule
+		capsule, keyButton, applyCapsuleVisuals = SempatLibrary._createUnifiedKeybindCapsule(right, {
+			height = 32,
+			cornerRadius = 8,
+			keyHeight = 24,
+			minKeyWidth = 34,
+			maxKeyWidth = 66,
+			padX = 3,
+			padRight = 3,
+			gap = 3,
+			strokeTransparency = 0.45,
+		})
+		menuAnchor = capsule
+
+		button = new("TextButton", {
+			Name = "DropdownButton",
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset(96, 26),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			TextColor3 = THEME.text,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Text = "  "
+				.. (isMulti and formatMultiDropdownText(selectedList) or tostring(selected or "Select")),
+			AutoButtonColor = false,
+			LayoutOrder = 3,
+			Parent = capsule,
+		})
+		padding(button, 0, 0, 0, 18)
+	else
+		button = new("TextButton", {
+			Name = "DropdownButton",
+			BackgroundColor3 = THEME.dropdownSearch,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, 0, 0.5, 0),
+			Size = UDim2.new(1, 0, 0, 32),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			TextColor3 = THEME.text,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Text = "  "
+				.. (isMulti and formatMultiDropdownText(selectedList) or tostring(selected or "Select")),
+			AutoButtonColor = false,
+			Parent = right,
+		})
+		corner(button, 8)
+		local buttonStroke = stroke(button, THEME.stroke, 0.45)
+		registerThemeTarget(button, "dropdownSearch")
+		registerThemeTarget(buttonStroke, "stroke")
+		menuAnchor = button
+	end
 
 	local chevron = createLucideImage(button, LUCIDE_ICON_CHEVRON_DOWN, {
 		name = "Chevron",
@@ -2904,7 +3413,7 @@ local function buildDropdown(contentParent, props, scrollFrame)
 		disconnectDropdownScroll()
 
 		menuList, menuScroll, menuSearchBox, menuWidth, menuItemCount, syncMenuSize, getMaxListHeight = createDropdownMenuHost(
-			button,
+			menuAnchor,
 			props,
 			filterText,
 			populateOptions
@@ -2953,40 +3462,100 @@ local function buildDropdown(contentParent, props, scrollFrame)
 		end,
 	})
 
+	if keybindConfig and keyButton then
+		SempatLibrary._attachKeybind({
+			host = card,
+			button = keyButton,
+			element = element,
+			props = props,
+			config = keybindConfig,
+			applyVisuals = applyCapsuleVisuals,
+			onTrigger = function()
+				if isMulti then
+					if activeDropdown and activeDropdown.Parent then
+						closeActiveDropdown()
+					else
+						renderMenu()
+					end
+					return
+				end
+				local values = element.Values
+				if type(values) ~= "table" or #values == 0 then
+					return
+				end
+				local currentIdx = 0
+				for idx, option in ipairs(values) do
+					if dropdownOptionsEqual(option, element.Value) then
+						currentIdx = idx
+						break
+					end
+				end
+				local nextIdx = (currentIdx % #values) + 1
+				element:Set(values[nextIdx])
+			end,
+		})
+	end
+
 	scheduleCanvasUpdate(scrollFrame)
 	return element
 end
 
 local function buildButton(contentParent, props, scrollFrame)
+	props = props or {}
 	local title = props.Name or props.Title or "Button"
 	local bgColor = resolveElementColor(props.Color) or appliedAccentColor
 	local hoverColor = resolveElementColor(props.HoverColor) or darkenColor(bgColor, 0.88)
 	local textColor = resolveElementColor(props.TextColor) or getButtonTextColor()
+	local keybindConfig = SempatLibrary._parseMergedKeybindOptions(props, true)
+
+	local host = contentParent
+	local buttonSize = UDim2.new(1, 0, 0, 40)
+	local container
+	if keybindConfig then
+		container = new("Frame", {
+			Name = "ButtonContainer",
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 40),
+			Parent = contentParent,
+		})
+		host = container
+		buttonSize = UDim2.fromScale(1, 1)
+	end
 
 	local button = new("TextButton", {
 		Name = "Button",
 		BackgroundColor3 = bgColor,
 		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 40),
+		Size = buttonSize,
 		Font = Enum.Font.GothamBold,
 		TextSize = 14,
 		TextColor3 = textColor,
 		Text = title,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		AutoButtonColor = false,
-		Parent = contentParent,
+		ZIndex = 1,
+		Parent = host,
 	})
 	corner(button, CARD_CORNER)
 
 	local element = {
 		_color = bgColor,
 		_hoverColor = hoverColor,
+		_textColor = textColor,
 	}
+
+	local keybindController
 
 	local function applyButtonColor(color)
 		element._color = color
 		element._hoverColor = resolveElementColor(props.HoverColor) or darkenColor(color, 0.88)
+		element._textColor = resolveElementColor(props.TextColor) or getButtonTextColor()
 		button.BackgroundColor3 = color
-		button.TextColor3 = resolveElementColor(props.TextColor) or getButtonTextColor()
+		button.TextColor3 = element._textColor
+		if keybindController and type(keybindController.RefreshVisuals) == "function" then
+			keybindController:RefreshVisuals()
+		end
 	end
 
 	connectSignal(button.MouseEnter, function()
@@ -3012,6 +3581,92 @@ local function buildButton(contentParent, props, scrollFrame)
 		end
 	end
 
+	if keybindConfig and container then
+		local buttonPad = padding(button, 0, 0, 12, 56)
+		local keyButton = new("TextButton", {
+			Name = "KeybindBadge",
+			BackgroundColor3 = Color3.fromRGB(16, 18, 24),
+			BackgroundTransparency = 0.72,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -8, 0.5, 0),
+			Size = UDim2.new(0, 0, 0, 24),
+			AutomaticSize = Enum.AutomaticSize.X,
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			TextColor3 = textColor,
+			Text = "None",
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			AutoButtonColor = false,
+			ZIndex = 2,
+			Parent = container,
+		})
+		corner(keyButton, 6)
+		local keyStroke = stroke(keyButton, Color3.fromRGB(16, 18, 24), 0.6)
+		padding(keyButton, 0, 0, 8, 8)
+		new("UISizeConstraint", {
+			MinSize = Vector2.new(34, 24),
+			MaxSize = Vector2.new(82, 24),
+			Parent = keyButton,
+		})
+
+		local function syncButtonLabelReserve()
+			if buttonPad.Parent and keyButton.Parent then
+				buttonPad.PaddingRight = UDim.new(0, math.max(48, math.ceil(keyButton.AbsoluteSize.X) + 16))
+			end
+		end
+		connectSignal(keyButton:GetPropertyChangedSignal("AbsoluteSize"), syncButtonLabelReserve)
+		task.defer(syncButtonLabelReserve)
+
+		keybindController = SempatLibrary._attachKeybind({
+			host = container,
+			button = keyButton,
+			element = element,
+			props = props,
+			config = keybindConfig,
+			applyVisuals = function(state)
+				if not keyButton.Parent then
+					return
+				end
+				keyButton.Text = state.displayText
+				if state.listening then
+					keyButton.BackgroundColor3 = THEME.card
+					keyButton.BackgroundTransparency = 0
+					keyButton.TextColor3 = appliedAccentColor
+					keyButton.TextTransparency = 0
+					keyStroke.Color = appliedAccentColor
+					keyStroke.Transparency = 0.1
+				else
+					local c = element._color or appliedAccentColor
+					local lum = (0.299 * c.R) + (0.587 * c.G) + (0.114 * c.B)
+					local isBright = lum > 0.52
+					keyButton.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+					if state.hovered then
+						keyButton.BackgroundTransparency = isBright and 0.64 or 0.48
+					else
+						keyButton.BackgroundTransparency = isBright and 0.74 or 0.60
+					end
+					keyButton.TextColor3 = element._textColor or getButtonTextColor()
+					keyButton.TextTransparency = state.keyCode and 0 or 0.35
+					keyStroke.Color = isBright and Color3.fromRGB(16, 18, 24) or Color3.fromRGB(255, 255, 255)
+					keyStroke.Transparency = isBright and 0.60 or 0.76
+				end
+				syncButtonLabelReserve()
+			end,
+			onTrigger = function()
+				if button.Parent then
+					button.BackgroundColor3 = element._hoverColor
+					task.delay(0.12, function()
+						if button.Parent then
+							button.BackgroundColor3 = element._color
+						end
+					end)
+				end
+				safeCallback(props.Callback)
+			end,
+		})
+	end
+
 	local usesThemeAccent = props.Color == nil
 		or (type(props.Color) == "string" and string.lower(props.Color) == "accent")
 	if usesThemeAccent then
@@ -3022,7 +3677,11 @@ local function buildButton(contentParent, props, scrollFrame)
 		end)
 		registerThemeRefresher(function()
 			if button.Parent then
-				button.TextColor3 = getButtonTextColor()
+				element._textColor = getButtonTextColor()
+				button.TextColor3 = element._textColor
+				if keybindController and type(keybindController.RefreshVisuals) == "function" then
+					keybindController:RefreshVisuals()
+				end
 			end
 		end)
 	end
@@ -3109,38 +3768,7 @@ function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
 		props.Content or props.Desc
 	)
 
-	local function resolveKeyCode(keyInput)
-		if keyInput == nil or keyInput == false then
-			return nil, "None"
-		end
-		if typeof(keyInput) == "EnumItem" and keyInput.EnumType == Enum.KeyCode then
-			if keyInput == Enum.KeyCode.Unknown then
-				return nil, "None"
-			end
-			return keyInput, keyInput.Name
-		end
-		if type(keyInput) ~= "string" then
-			return nil, "None"
-		end
-		local trimmed = trimText(keyInput)
-		if trimmed == "" or string.lower(trimmed) == "none" then
-			return nil, "None"
-		end
-		trimmed = trimmed:gsub("^Enum%.KeyCode%.", "")
-		local okDirect, directItem = pcall(function()
-			return Enum.KeyCode[trimmed]
-		end)
-		if okDirect and typeof(directItem) == "EnumItem" and directItem ~= Enum.KeyCode.Unknown then
-			return directItem, directItem.Name
-		end
-		local lowerTarget = string.lower(trimmed)
-		for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
-			if item ~= Enum.KeyCode.Unknown and string.lower(item.Name) == lowerTarget then
-				return item, item.Name
-			end
-		end
-		return nil, "None"
-	end
+	local resolveKeyCode = SempatLibrary._resolveKeyCode
 
 	local initialInput = props.CurrentKeybind
 	if initialInput == nil then

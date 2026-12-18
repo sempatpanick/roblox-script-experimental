@@ -2289,7 +2289,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
+    local autoShootScopeToggle = MainTab:CreateToggle({
         Name = "Auto Shoot Only On Scope",
         Content = "Only activate Auto Shoot while aiming down sights (ADS / Scope)",
         Flag = "dropzone_autoshoot_only_on_scope",
@@ -2298,6 +2298,23 @@ local function createMainTab()
             autoShoot.onlyOnScope = enabled == true
             if autoShoot.onlyOnScope and not isPlayerOnScope(resolveCameraClientService(), nil) then
                 releaseAutoShootTrigger()
+            end
+            mountNotify({
+                Title = "Auto Shoot Only On Scope",
+                Content = autoShoot.onlyOnScope and "Enabled (ADS / Scope only)" or "Disabled",
+            })
+        end,
+    })
+
+    MainTab:CreateKeybind({
+        Name = "Auto Shoot Only On Scope Hotkey",
+        Content = "Toggle Auto Shoot Only On Scope on/off (click to change, Backspace to clear)",
+        Flag = "dropzone_autoshoot_only_on_scope_hotkey",
+        CurrentKeybind = "U",
+        IgnoreGameProcessed = true,
+        Callback = function()
+            if autoShootScopeToggle and type(autoShootScopeToggle.Set) == "function" then
+                autoShootScopeToggle:Set(not autoShoot.onlyOnScope)
             end
         end,
     })
