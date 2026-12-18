@@ -6,7 +6,7 @@
 ]]
 
 local SempatLibrary = {
-	Version = "1.1.0",
+	Version = "2.0.0",
 	Flags = {},
 	_notificationsEnabled = true,
 }
@@ -40,31 +40,34 @@ end
 local protect = protectgui or (syn and syn.protect_gui) or function() end
 
 local THEME = {
-	window = Color3.fromRGB(18, 20, 26),
-	sidebar = Color3.fromRGB(22, 24, 31),
-	content = Color3.fromRGB(20, 22, 28),
-	card = Color3.fromRGB(28, 30, 38),
-	cardHover = Color3.fromRGB(34, 36, 46),
-	stroke = Color3.fromRGB(48, 50, 62),
-	accent = Color3.fromRGB(102, 224, 163),
-	accentDark = Color3.fromRGB(72, 180, 130),
-	text = Color3.fromRGB(245, 246, 250),
-	muted = Color3.fromRGB(140, 144, 156),
-	toggleOff = Color3.fromRGB(58, 60, 72),
-	toggleOn = Color3.fromRGB(102, 224, 163),
-	sliderTrack = Color3.fromRGB(40, 42, 52),
-	sliderFill = Color3.fromRGB(102, 224, 163),
-	danger = Color3.fromRGB(180, 70, 70),
-	dropdownMenu = Color3.fromRGB(24, 26, 34),
-	dropdownSearch = Color3.fromRGB(32, 34, 44),
-	dropdownItemHover = Color3.fromRGB(44, 46, 58),
+	window = Color3.fromRGB(20, 18, 20),
+	sidebar = Color3.fromRGB(29, 26, 29),
+	content = Color3.fromRGB(29, 26, 29),
+	card = Color3.fromRGB(38, 34, 38),
+	cardHover = Color3.fromRGB(48, 43, 48),
+	stroke = Color3.fromRGB(59, 53, 59),
+	accent = Color3.fromRGB(242, 139, 80),
+	accentDark = Color3.fromRGB(204, 108, 56),
+	text = Color3.fromRGB(245, 239, 242),
+	muted = Color3.fromRGB(181, 170, 176),
+	toggleOff = Color3.fromRGB(59, 52, 59),
+	toggleOn = Color3.fromRGB(242, 139, 80),
+	sliderTrack = Color3.fromRGB(59, 52, 59),
+	sliderFill = Color3.fromRGB(242, 139, 80),
+	danger = Color3.fromRGB(208, 82, 82),
+	dropdownMenu = Color3.fromRGB(24, 21, 24),
+	dropdownSearch = Color3.fromRGB(34, 30, 34),
+	dropdownItemHover = Color3.fromRGB(48, 43, 48),
 }
 
 local appliedAccentColor = THEME.accent
 
 local function getButtonTextColor()
-	-- Match the panel behind buttons so label reads like a cutout in the accent fill.
-	return THEME.content
+	local lum = (0.299 * appliedAccentColor.R) + (0.587 * appliedAccentColor.G) + (0.114 * appliedAccentColor.B)
+	if lum > 0.45 then
+		return Color3.fromRGB(26, 18, 14)
+	end
+	return Color3.fromRGB(245, 239, 242)
 end
 
 local function darkenColor(color, amount)
@@ -108,6 +111,7 @@ local function normalizeWindowTransparency(value)
 end
 
 local ACCENT_PRESETS = {
+	{ name = "Terracotta", color = Color3.fromRGB(242, 139, 80) },
 	{ name = "Mint", color = Color3.fromRGB(102, 224, 163) },
 	{ name = "Sky", color = Color3.fromRGB(91, 156, 245) },
 	{ name = "Violet", color = Color3.fromRGB(167, 139, 250) },
@@ -140,19 +144,19 @@ local THEME_PRESETS = {
 	{
 		name = DEFAULT_THEME_NAME,
 		colors = themePalette({
-			window = Color3.fromRGB(18, 20, 26),
-			sidebar = Color3.fromRGB(22, 24, 31),
-			content = Color3.fromRGB(20, 22, 28),
-			card = Color3.fromRGB(28, 30, 38),
-			cardHover = Color3.fromRGB(34, 36, 46),
-			stroke = Color3.fromRGB(48, 50, 62),
-			text = Color3.fromRGB(245, 246, 250),
-			muted = Color3.fromRGB(140, 144, 156),
-			toggleOff = Color3.fromRGB(58, 60, 72),
-			sliderTrack = Color3.fromRGB(40, 42, 52),
-			dropdownMenu = Color3.fromRGB(24, 26, 34),
-			dropdownSearch = Color3.fromRGB(32, 34, 44),
-			dropdownItemHover = Color3.fromRGB(44, 46, 58),
+			window = Color3.fromRGB(20, 18, 20),
+			sidebar = Color3.fromRGB(29, 26, 29),
+			content = Color3.fromRGB(29, 26, 29),
+			card = Color3.fromRGB(38, 34, 38),
+			cardHover = Color3.fromRGB(48, 43, 48),
+			stroke = Color3.fromRGB(59, 53, 59),
+			text = Color3.fromRGB(245, 239, 242),
+			muted = Color3.fromRGB(181, 170, 176),
+			toggleOff = Color3.fromRGB(59, 52, 59),
+			sliderTrack = Color3.fromRGB(59, 52, 59),
+			dropdownMenu = Color3.fromRGB(24, 21, 24),
+			dropdownSearch = Color3.fromRGB(34, 30, 34),
+			dropdownItemHover = Color3.fromRGB(48, 43, 48),
 		}),
 	},
 	{
@@ -292,6 +296,8 @@ local function applyThemeRole(instance, role)
 		instance.BackgroundColor3 = THEME.sliderTrack
 	elseif role == "stroke" and instance:IsA("UIStroke") then
 		instance.Color = THEME.stroke
+	elseif role == "stroke" and instance:IsA("GuiObject") then
+		instance.BackgroundColor3 = THEME.stroke
 	elseif role == "window" and instance:IsA("GuiObject") then
 		instance.BackgroundColor3 = THEME.window
 	elseif role == "sidebar" and instance:IsA("GuiObject") then
@@ -368,64 +374,70 @@ local DROPDOWN_MAX_HEIGHT = 240
 local DROPDOWN_VISIBLE_BUFFER = 2
 local DROPDOWN_VISIBLE_SLOTS = math.ceil(DROPDOWN_MAX_HEIGHT / DROPDOWN_ITEM_HEIGHT) + DROPDOWN_VISIBLE_BUFFER
 
-local ELEMENT_HEIGHT = 52
-local SECTION_HEADER_HEIGHT = 36
-local CORNER = 12
-local CARD_CORNER = 8
-local DROPDOWN_MENU_CORNER = 8
-local SIDEBAR_WIDTH = 170
-local TAB_ICON_SIZE = 16
-local TAB_TEXT_LEFT_NO_ICON = 12
-local TAB_TEXT_LEFT_WITH_ICON = 34
-local PROFILE_CARD_HEIGHT = 35
-local PROFILE_AVATAR_SIZE = 32
-local PROFILE_PAD_X = 5
-local PROFILE_PAD_Y = 4
-local PROFILE_TEXT_GAP = 5
-local PROFILE_NAME_LINE_GAP = 1
-local HEADER_HEIGHT = 56
-local HEADER_CONTROLS_WIDTH = 120
-local CONTENT_TOPBAR_HEIGHT = 40
-local DEFAULT_CONTENT_TITLE_SIZE = 18
-local DEFAULT_WINDOW_SCALE = 100
-local MIN_WINDOW_SCALE = 75
-local MAX_WINDOW_SCALE = 125
-local MIN_CONTENT_TITLE_SIZE = 14
-local MAX_CONTENT_TITLE_SIZE = 24
-local WINDOW_SIZE = Vector2.new(600, 400)
-local MIN_WINDOW_WIDTH = 480
-local MIN_WINDOW_HEIGHT = 320
-local MAX_WINDOW_WIDTH = 960
-local MAX_WINDOW_HEIGHT = 720
-local RESIZE_HANDLE_SIZE = 16
+local ELEMENT_HEIGHT = 48
+local SECTION_HEADER_HEIGHT = 32
+local CORNER = 14
+local CARD_CORNER = 10
+local DROPDOWN_MENU_CORNER = 10
+local SIDEBAR_WIDTH = 58
+local RAIL = {
+	gap = 10,
+	compactDockHeight = 52,
+	compactBreakpoint = 440,
+	inspectorBreakpoint = 460,
+	iconButtonSize = 38,
+	compactLogoSize = 26,
+}
+local TAB_ICON_SIZE = 18
+local PROFILE_AVATAR_SIZE = 36
+local HEADER_HEIGHT = 54
+local HEADER_CONTROLS_WIDTH = 112
+local WIN_BOUNDS = {
+	defaultTitleSize = 16,
+	minTitleSize = 14,
+	maxTitleSize = 22,
+	defaultScale = 100,
+	minScale = 75,
+	maxScale = 125,
+	minWidth = 310,
+	minHeight = 270,
+	maxWidth = 960,
+	maxHeight = 720,
+}
+local WINDOW_SIZE = Vector2.new(660, 420)
+local RESIZE_HANDLE_SIZE = 18
 local CHROME_ICON_SIZE = 16
 local SMALL_CHEVRON_ICON_SIZE = 14
-local LUCIDE_ICON_SETTINGS = "settings"
-local LUCIDE_ICON_MINIMIZE = "minus"
-local LUCIDE_ICON_CLOSE = "x"
-local LUCIDE_ICON_CHEVRON_DOWN = "chevron-down"
-local LUCIDE_ICON_CHEVRON_RIGHT = "chevron-right"
-local LUCIDE_ICON_RESIZE = "move-diagonal-2"
-local MOBILE_FAB_SIZE = 50
-local MOBILE_FAB_CORNER = 12
-local WINDOW_LOGO_SIZE = 28
-local FAB_LOGO_SIZE = 35
-local HEADER_TEXT_LEFT = 34
-local HEADER_TEXT_STACK_HEIGHT = 34
-local FAB_DRAG_THRESHOLD = 8
-local FAB_EDGE_INSET = 18
+local LUCIDE_ICONS = {
+	settings = "settings",
+	minimize = "minus",
+	close = "x",
+	chevronDown = "chevron-down",
+	chevronRight = "chevron-right",
+	resize = "move-diagonal-2",
+	sliders = "sliders-horizontal",
+	back = "chevron-left",
+}
+local FAB = {
+	size = 50,
+	corner = 14,
+	logoSize = 35,
+	dragThreshold = 8,
+	edgeInset = 18,
+}
+local WINDOW_LOGO_SIZE = 36
 
 local function getDefaultFabPosition(parent)
 	local parentSize = parent and parent.AbsoluteSize or Vector2.new(800, 600)
 	return UDim2.fromOffset(
 		parentSize.X / 2,
-		FAB_EDGE_INSET + MOBILE_FAB_SIZE / 2
+		FAB.edgeInset + FAB.size / 2
 	)
 end
 
 local function clampFabPosition(parent, position)
 	local parentSize = parent.AbsoluteSize
-	local half = MOBILE_FAB_SIZE / 2
+	local half = FAB.size / 2
 	local x = math.clamp(position.X.Offset, half, math.max(half, parentSize.X - half))
 	local y = math.clamp(position.Y.Offset, half, math.max(half, parentSize.Y - half))
 	return UDim2.fromOffset(x, y)
@@ -458,12 +470,14 @@ local function scheduleCanvasUpdate(scrollFrame)
 			if frame.Parent then
 				local layout = frame:FindFirstChildOfClass("UIListLayout")
 				if layout then
-					local padding = frame:FindFirstChildOfClass("UIPadding")
-					local padY = 0
-					if padding then
-						padY = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
+					local pad = frame:FindFirstChildOfClass("UIPadding")
+					if layout.FillDirection == Enum.FillDirection.Horizontal then
+						local padX = pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0
+						frame.CanvasSize = UDim2.new(0, layout.AbsoluteContentSize.X + padX, 0, 0)
+					else
+						local padY = pad and (pad.PaddingTop.Offset + pad.PaddingBottom.Offset) or 0
+						frame.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + padY)
 					end
-					frame.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + padY)
 				end
 			end
 		end
@@ -942,12 +956,21 @@ local function buildLogoMount(parent, options, getAccentColor)
 	local imageLabel
 	local lucideTinted = false
 
+	local onAccent = options.onAccent == true
+	local function resolveTintColor(color)
+		if onAccent then
+			return getButtonTextColor()
+		end
+		return color or getAccentColor()
+	end
+
 	local function applyAccent(color)
+		local tintColor = resolveTintColor(color)
 		if textLabel and textLabel.Visible then
-			textLabel.TextColor3 = color
+			textLabel.TextColor3 = tintColor
 		end
 		if imageLabel and imageLabel.Visible and lucideTinted then
-			imageLabel.ImageColor3 = color
+			imageLabel.ImageColor3 = tintColor
 		end
 	end
 
@@ -955,7 +978,7 @@ local function buildLogoMount(parent, options, getAccentColor)
 		if imageLabel then
 			imageLabel.Visible = false
 		end
-		local accentColor = getAccentColor()
+		local tintColor = resolveTintColor()
 		if not textLabel then
 			textLabel = new("TextLabel", {
 				Name = "Initial",
@@ -963,14 +986,14 @@ local function buildLogoMount(parent, options, getAccentColor)
 				Size = UDim2.fromScale(1, 1),
 				Font = Enum.Font.GothamBlack,
 				TextSize = options.textSize or math.max(14, math.floor(size * 0.78)),
-				TextColor3 = accentColor,
+				TextColor3 = tintColor,
 				Text = text,
 				ZIndex = options.zIndex or 2,
 				Parent = host,
 			})
 		else
 			textLabel.Text = text
-			textLabel.TextColor3 = accentColor
+			textLabel.TextColor3 = tintColor
 			textLabel.Visible = true
 		end
 	end
@@ -979,7 +1002,7 @@ local function buildLogoMount(parent, options, getAccentColor)
 		if textLabel then
 			textLabel.Visible = false
 		end
-		local accentColor = getAccentColor()
+		local tintColor = resolveTintColor()
 		if not imageLabel then
 			imageLabel = new("ImageLabel", {
 				Name = "Icon",
@@ -996,7 +1019,7 @@ local function buildLogoMount(parent, options, getAccentColor)
 		imageLabel.Visible = true
 		lucideTinted = tint == true
 		if lucideTinted then
-			imageLabel.ImageColor3 = accentColor
+			imageLabel.ImageColor3 = tintColor
 		else
 			imageLabel.ImageColor3 = Color3.fromRGB(255, 255, 255)
 		end
@@ -1130,7 +1153,7 @@ local function createMobileFab(screenGui, settings, title, onOpen, options)
 		Name = "MobileFab",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = options.initialPosition or getDefaultFabPosition(screenGui),
-		Size = UDim2.new(0, MOBILE_FAB_SIZE, 0, MOBILE_FAB_SIZE),
+		Size = UDim2.new(0, FAB.size, 0, FAB.size),
 		BackgroundColor3 = THEME.card,
 		BorderSizePixel = 0,
 		Text = "",
@@ -1139,14 +1162,14 @@ local function createMobileFab(screenGui, settings, title, onOpen, options)
 		ZIndex = 20,
 		Parent = screenGui,
 	})
-	corner(fab, MOBILE_FAB_CORNER)
+	corner(fab, FAB.corner)
 	registerThemeTarget(fab, "card")
 	stroke(fab, THEME.accent, 0.15, 1.5)
 
 	local logoController = options.logoController
 	if logoController then
 		logoController.mount(fab, {
-			size = FAB_LOGO_SIZE,
+			size = FAB.logoSize,
 			anchorPoint = Vector2.new(0.5, 0.5),
 			position = UDim2.fromScale(0.5, 0.5),
 			zIndex = 2,
@@ -1213,7 +1236,7 @@ local function createMobileFab(screenGui, settings, title, onOpen, options)
 			return
 		end
 		local delta = input.Position - dragStart
-		if not didDrag and delta.Magnitude > FAB_DRAG_THRESHOLD then
+		if not didDrag and delta.Magnitude > FAB.dragThreshold then
 			didDrag = true
 		end
 		if didDrag then
@@ -1316,9 +1339,29 @@ connectSignal = function(signal, callback)
 	return signal:Connect(callback)
 end
 
+local function isGroupedSheetParent(parent)
+	return parent ~= nil and parent:GetAttribute("SempatGroupedSheet") == true
+end
+
+local function attachSheetRowDivider(rowFrame)
+	local divider = new("Frame", {
+		Name = "RowDivider",
+		BackgroundColor3 = THEME.stroke,
+		BackgroundTransparency = 0.52,
+		BorderSizePixel = 0,
+		Position = UDim2.new(0, 14, 1, -1),
+		Size = UDim2.new(1, -28, 0, 1),
+		ZIndex = 2,
+		Parent = rowFrame,
+	})
+	registerThemeTarget(divider, "stroke")
+	return divider
+end
+
 local function createElementCard(parent, title, desc, rightWidth)
 	rightWidth = rightWidth or 140
 	local hasDesc = type(desc) == "string" and desc ~= ""
+	local inSheet = isGroupedSheetParent(parent)
 	local cardPadY = 10
 	local textRightGap = 12
 	local textReserve = rightWidth + textRightGap
@@ -1327,13 +1370,20 @@ local function createElementCard(parent, title, desc, rightWidth)
 	local card = new("Frame", {
 		Name = "ElementCard",
 		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = inSheet and 1 or 0,
 		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = parent,
 	})
-	corner(card, CARD_CORNER)
-	registerThemeTarget(card, "card")
+	if inSheet then
+		attachSheetRowDivider(card)
+	else
+		corner(card, CARD_CORNER)
+		local cardStroke = stroke(card, THEME.stroke, 0.3)
+		registerThemeTarget(card, "card")
+		registerThemeTarget(cardStroke, "stroke")
+	end
 	new("UISizeConstraint", {
 		MinSize = Vector2.new(0, ELEMENT_HEIGHT),
 		Parent = card,
@@ -2155,6 +2205,7 @@ local function createToggleSwitch(parent, initial)
 
 	local function applyState(enabled, animate)
 		track.BackgroundColor3 = enabled and THEME.toggleOn or THEME.toggleOff
+		knob.BackgroundColor3 = enabled and getButtonTextColor() or THEME.text
 		local target = enabled and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
 		if animate then
 			TweenService:Create(knob, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
@@ -2168,17 +2219,29 @@ local function createToggleSwitch(parent, initial)
 	return track, applyState
 end
 
+local activeInspectorHost = nil
+local activeRailTooltip = nil
+
 local function buildToggle(contentParent, props, scrollFrame)
 	props = props or {}
 	local keybindConfig = SempatLibrary._parseMergedKeybindOptions(props, false)
-	local card, _, _, right = createElementCard(contentParent, props.Name or props.Title, props.Content or props.Desc)
+	local initialDesc = props.Content or props.Desc
+	if (initialDesc == nil or initialDesc == "") and type(props.Summary) == "string" then
+		initialDesc = props.Summary
+	elseif (initialDesc == nil or initialDesc == "") and type(props.Summary) == "function" then
+		local okSum, resSum = pcall(props.Summary)
+		if okSum and type(resSum) == "string" then
+			initialDesc = resSum
+		end
+	end
+	local card, titleLabel, descLabel, right = createElementCard(contentParent, props.Name or props.Title, initialDesc)
 	local value = props.CurrentValue == true or props.Value == true
 	local trackParent = right
 	local keyButton
 	local applyCapsuleVisuals
+	local capsule
 
 	if keybindConfig then
-		local capsule
 		capsule, keyButton, applyCapsuleVisuals = SempatLibrary._createUnifiedKeybindCapsule(right, {
 			height = 30,
 			cornerRadius = 10,
@@ -2207,6 +2270,154 @@ local function buildToggle(contentParent, props, scrollFrame)
 		Type = "Toggle",
 	}
 
+	function element:SetSummary(text)
+		local nextText = tostring(text or "")
+		if descLabel and descLabel.Parent then
+			descLabel.Text = nextText
+			scheduleCanvasUpdate(scrollFrame)
+			return
+		end
+		local left = card:FindFirstChild("Body") and card.Body:FindFirstChild("Left")
+		if not left then
+			return
+		end
+		left.Size = UDim2.new(left.Size.X.Scale, left.Size.X.Offset, 0, 0)
+		left.AutomaticSize = Enum.AutomaticSize.Y
+		if not left:FindFirstChildOfClass("UIListLayout") then
+			new("UIListLayout", {
+				FillDirection = Enum.FillDirection.Vertical,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 2),
+				Parent = left,
+			})
+		end
+		if titleLabel then
+			titleLabel.AnchorPoint = Vector2.new(0, 0)
+			titleLabel.Position = UDim2.fromOffset(0, 0)
+			titleLabel.LayoutOrder = 1
+		end
+		descLabel = new("TextLabel", {
+			Name = "Desc",
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextColor3 = THEME.muted,
+			Text = nextText,
+			LayoutOrder = 2,
+			Parent = left,
+		})
+		registerThemeTarget(descLabel, "muted")
+		scheduleCanvasUpdate(scrollFrame)
+	end
+
+	function element:CreateConfigPanel(panelOpts)
+		local host = activeInspectorHost
+		if not host then
+			return nil
+		end
+		panelOpts = panelOpts or {}
+		if not panelOpts.Title then
+			panelOpts.Title = (props.Name or props.Title or "Feature") .. " Settings"
+		end
+
+		local configBtn = new("TextButton", {
+			Name = "ConfigButton",
+			BackgroundColor3 = THEME.window,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, keybindConfig and -118 or -52, 0.5, 0),
+			Size = UDim2.fromOffset(30, 30),
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 3,
+			Parent = right,
+		})
+		corner(configBtn, 8)
+		local configStroke = stroke(configBtn, THEME.stroke, 0.25)
+		local _, sliderIcon = createLucideImage(configBtn, LUCIDE_ICONS.sliders, {
+			size = 14,
+			color = THEME.muted,
+			zIndex = 2,
+		})
+
+		local configTipText = panelOpts.Tooltip or ("Configure " .. (props.Name or props.Title or "Feature"))
+		local function syncReserve(requiredRightWidth)
+			local targetRight = math.max(88, requiredRightWidth)
+			right.Size = UDim2.new(0, targetRight, right.Size.Y.Scale, right.Size.Y.Offset)
+			local left = card:FindFirstChild("Body") and card.Body:FindFirstChild("Left")
+			if left then
+				left.Size = UDim2.new(1, -(targetRight + 12), left.Size.Y.Scale, left.Size.Y.Offset)
+			end
+		end
+
+		if keybindConfig and capsule then
+			local function syncConfigOffset()
+				if configBtn.Parent and capsule.Parent then
+					local capW = math.ceil(capsule.AbsoluteSize.X)
+					configBtn.Position = UDim2.new(1, -(capW + 8), 0.5, 0)
+					syncReserve(capW + 38)
+				end
+			end
+			connectSignal(capsule:GetPropertyChangedSignal("AbsoluteSize"), syncConfigOffset)
+			task.defer(syncConfigOffset)
+		else
+			syncReserve(84)
+		end
+
+		local isPanelOpen = false
+		connectSignal(configBtn.MouseEnter, function()
+			if activeRailTooltip then
+				activeRailTooltip.show(configBtn, configTipText, isPanelOpen, true)
+			end
+		end)
+		connectSignal(configBtn.MouseLeave, function()
+			if activeRailTooltip then
+				activeRailTooltip.hide()
+			end
+		end)
+
+		local function refreshConfigButton()
+			if not configBtn.Parent then
+				return
+			end
+			if isPanelOpen then
+				configBtn.BackgroundColor3 = appliedAccentColor
+				configStroke.Color = appliedAccentColor
+				sliderIcon.setColor(getButtonTextColor())
+			else
+				configBtn.BackgroundColor3 = THEME.window
+				configStroke.Color = THEME.stroke
+				sliderIcon.setColor(THEME.muted)
+			end
+		end
+		registerThemeRefresher(refreshConfigButton)
+		registerAccentRefresher(refreshConfigButton)
+
+		local panel = host.createPanel(panelOpts, function(openState)
+			isPanelOpen = openState == true
+			refreshConfigButton()
+		end)
+
+		connectSignal(configBtn.Activated, function()
+			if activeRailTooltip then
+				activeRailTooltip.hide()
+			end
+			if panel:IsOpen() then
+				panel:Close()
+			else
+				panel:Open()
+			end
+		end)
+
+		return panel
+	end
+	element.ConfigPanel = element.CreateConfigPanel
+
 	function element:Set(newValue, skipCallback)
 		newValue = newValue == true
 		if element.CurrentValue == newValue then
@@ -2231,11 +2442,12 @@ local function buildToggle(contentParent, props, scrollFrame)
 	registerAccentRefresher(function(color)
 		if track.Parent then
 			track.BackgroundColor3 = element.CurrentValue and color or THEME.toggleOff
+			applyState(element.CurrentValue, false)
 		end
 	end)
 	registerThemeRefresher(function()
 		if track.Parent then
-			track.BackgroundColor3 = element.CurrentValue and THEME.toggleOn or THEME.toggleOff
+			applyState(element.CurrentValue, false)
 		end
 	end)
 
@@ -2284,16 +2496,22 @@ local function buildSlider(contentParent, props, scrollFrame)
 	local hasDesc = type(descText) == "string" and descText ~= ""
 	local valueReserve = props.Suffix and 80 or 64
 
+	local inSheet = isGroupedSheetParent(contentParent)
 	local card = new("Frame", {
 		Name = "ElementCard",
 		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = inSheet and 1 or 0,
 		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = contentParent,
 	})
-	corner(card, CARD_CORNER)
-	registerThemeTarget(card, "card")
+	if not inSheet then
+		corner(card, CARD_CORNER)
+		local cardStroke = stroke(card, THEME.stroke, 0.3)
+		registerThemeTarget(card, "card")
+		registerThemeTarget(cardStroke, "stroke")
+	end
 	padding(card, 10, 12, 14, 14)
 	new("UISizeConstraint", {
 		MinSize = Vector2.new(0, ELEMENT_HEIGHT),
@@ -2305,6 +2523,18 @@ local function buildSlider(contentParent, props, scrollFrame)
 		Padding = UDim.new(0, 8),
 		Parent = card,
 	})
+	if inSheet then
+		local divWrap = new("Frame", {
+			Name = "RowDivider",
+			BackgroundColor3 = THEME.stroke,
+			BackgroundTransparency = 0.52,
+			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 1),
+			LayoutOrder = 99,
+			Parent = card,
+		})
+		registerThemeTarget(divWrap, "stroke")
+	end
 
 	local topRow = new("Frame", {
 		Name = "TopRow",
@@ -3149,7 +3379,7 @@ local function buildDropdown(contentParent, props, scrollFrame)
 		menuAnchor = button
 	end
 
-	local chevron = createLucideImage(button, LUCIDE_ICON_CHEVRON_DOWN, {
+	local chevron = createLucideImage(button, LUCIDE_ICONS.chevronDown, {
 		name = "Chevron",
 		anchorPoint = Vector2.new(0.5, 0.5),
 		position = UDim2.new(1, -10, 0.5, 0),
@@ -3504,10 +3734,33 @@ local function buildButton(contentParent, props, scrollFrame)
 	local textColor = resolveElementColor(props.TextColor) or getButtonTextColor()
 	local keybindConfig = SempatLibrary._parseMergedKeybindOptions(props, true)
 
+	local inSheet = isGroupedSheetParent(contentParent)
 	local host = contentParent
-	local buttonSize = UDim2.new(1, 0, 0, 40)
+	local buttonSize = UDim2.new(1, 0, 0, 38)
 	local container
-	if keybindConfig then
+	if inSheet then
+		local row = new("Frame", {
+			Name = "ButtonRow",
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 54),
+			Parent = contentParent,
+		})
+		padding(row, 8, 8, 14, 14)
+		attachSheetRowDivider(row)
+		host = row
+		if keybindConfig then
+			container = new("Frame", {
+				Name = "ButtonContainer",
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Size = UDim2.fromScale(1, 1),
+				Parent = row,
+			})
+			host = container
+		end
+		buttonSize = UDim2.fromScale(1, 1)
+	elseif keybindConfig then
 		container = new("Frame", {
 			Name = "ButtonContainer",
 			BackgroundTransparency = 1,
@@ -3986,17 +4239,25 @@ function SempatLibrary._buildKeybind(contentParent, props, scrollFrame)
 end
 
 local function buildParagraph(contentParent, props, scrollFrame)
+	local inSheet = isGroupedSheetParent(contentParent)
 	local frame = new("Frame", {
 		Name = "Paragraph",
 		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = inSheet and 1 or 0,
 		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = contentParent,
 	})
-	corner(frame, CARD_CORNER)
-	padding(frame, 12, 12, 12, 12)
-	registerThemeTarget(frame, "card")
+	if inSheet then
+		attachSheetRowDivider(frame)
+	else
+		corner(frame, CARD_CORNER)
+		local pStroke = stroke(frame, THEME.stroke, 0.3)
+		registerThemeTarget(frame, "card")
+		registerThemeTarget(pStroke, "stroke")
+	end
+	padding(frame, 12, 12, 14, 14)
 
 	local titleLabel = new("TextLabel", {
 		Name = "Title",
@@ -4111,17 +4372,23 @@ local function buildImage(contentParent, props, scrollFrame)
 	end
 	local imageAlign = normalizeImageAlign(props.ImageAlign or props.Align)
 
+	local inSheet = isGroupedSheetParent(contentParent)
 	local frame = new("Frame", {
 		Name = props.Name or "Image",
 		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = inSheet and 1 or 0,
 		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = contentParent,
 	})
-	corner(frame, CARD_CORNER)
-	padding(frame, 12, 12, 12, 12)
-	registerThemeTarget(frame, "card")
+	if not inSheet then
+		corner(frame, CARD_CORNER)
+		local frameStroke = stroke(frame, THEME.stroke, 0.3)
+		registerThemeTarget(frame, "card")
+		registerThemeTarget(frameStroke, "stroke")
+	end
+	padding(frame, 12, 12, 14, 14)
 
 	new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
@@ -4129,6 +4396,18 @@ local function buildImage(contentParent, props, scrollFrame)
 		Padding = UDim.new(0, 8),
 		Parent = frame,
 	})
+	if inSheet then
+		local divWrap = new("Frame", {
+			Name = "RowDivider",
+			BackgroundColor3 = THEME.stroke,
+			BackgroundTransparency = 0.52,
+			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 1),
+			LayoutOrder = 99,
+			Parent = frame,
+		})
+		registerThemeTarget(divWrap, "stroke")
+	end
 
 	local titleText = props.Title or props.Name or "Image"
 	local titleLabel = new("TextLabel", {
@@ -4364,7 +4643,7 @@ local function createSection(contentParent, title, scrollFrame)
 		end
 	end)
 
-	local chevron, chevronApi = createLucideImage(header, LUCIDE_ICON_CHEVRON_DOWN, {
+	local chevron, chevronApi = createLucideImage(header, LUCIDE_ICONS.chevronDown, {
 		name = "Chevron",
 		anchorPoint = Vector2.new(0.5, 0.5),
 		position = UDim2.new(1, -8, 0.5, 0),
@@ -4375,24 +4654,31 @@ local function createSection(contentParent, title, scrollFrame)
 
 	local body = new("Frame", {
 		Name = "Body",
-		BackgroundTransparency = 1,
+		BackgroundColor3 = THEME.card,
+		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
+		ClipsDescendants = true,
 		Visible = true,
 		LayoutOrder = 2,
 		Parent = section,
 	})
+	body:SetAttribute("SempatGroupedSheet", true)
+	corner(body, CARD_CORNER)
+	local bodyStroke = stroke(body, THEME.stroke, 0.25)
+	registerThemeTarget(body, "card")
+	registerThemeTarget(bodyStroke, "stroke")
 
 	local function setSectionExpanded(isExpanded)
 		body.Visible = isExpanded
-		chevronApi.setIconName(isExpanded and LUCIDE_ICON_CHEVRON_DOWN or LUCIDE_ICON_CHEVRON_RIGHT)
+		chevronApi.setIconName(isExpanded and LUCIDE_ICONS.chevronDown or LUCIDE_ICONS.chevronRight)
 		scheduleCanvasUpdate(scrollFrame)
 	end
 
 	local bodyLayout = new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
 		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 8),
+		Padding = UDim.new(0, 0),
 		Parent = body,
 	})
 
@@ -4509,7 +4795,7 @@ local function createPopup(screenGui, opts, accentScrollbars)
 		ZIndex = 84,
 		Parent = header,
 	})
-	createLucideImage(closeBtn, LUCIDE_ICON_CLOSE, {
+	createLucideImage(closeBtn, LUCIDE_ICONS.close, {
 		size = CHROME_ICON_SIZE,
 		color = THEME.muted,
 		zIndex = 85,
@@ -4768,6 +5054,451 @@ local function createPopup(screenGui, opts, accentScrollbars)
 	return popup
 end
 
+local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLayoutChanged)
+	local inspectorFrame = new("Frame", {
+		Name = "InspectorHost",
+		BackgroundColor3 = THEME.window,
+		BorderSizePixel = 0,
+		Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.new(0.56, 0, 1, 0),
+		ClipsDescendants = true,
+		Visible = false,
+		ZIndex = 24,
+		Parent = pagesContainer,
+	})
+	registerThemeTarget(inspectorFrame, "window")
+
+	local leftBorder = new("Frame", {
+		Name = "LeftBorder",
+		BackgroundColor3 = THEME.stroke,
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0, 1, 1, 0),
+		ZIndex = 25,
+		Parent = inspectorFrame,
+	})
+	registerThemeTarget(leftBorder, "stroke")
+
+	local activePanel = nil
+	local escapeConn = nil
+
+	local function isNarrowMode()
+		return pagesContainer.AbsoluteSize.X < RAIL.inspectorBreakpoint
+	end
+
+	local function getTargetBounds()
+		if isNarrowMode() then
+			return UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), true
+		end
+		return UDim2.new(0.56, 0, 1, 0), UDim2.new(0.44, 0, 0, 0), false
+	end
+
+	local function syncInspectorBounds(animate)
+		if not activePanel then
+			if type(onLayoutChanged) == "function" then
+				onLayoutChanged(false, false)
+			end
+			return
+		end
+		local targetSize, targetPos, narrow = getTargetBounds()
+		leftBorder.Visible = not narrow
+		inspectorFrame.Size = targetSize
+		if activePanel._setNarrowMode then
+			activePanel._setNarrowMode(narrow)
+		end
+		if animate then
+			inspectorFrame.Position = UDim2.new(1, 0, 0, 0)
+			TweenService:Create(inspectorFrame, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Position = targetPos,
+			}):Play()
+		else
+			inspectorFrame.Position = targetPos
+		end
+		if type(onLayoutChanged) == "function" then
+			onLayoutChanged(true, narrow)
+		end
+	end
+
+	local function closeCurrent()
+		if not activePanel then
+			return false
+		end
+		local prev = activePanel
+		activePanel = nil
+		prev._container.Visible = false
+		if type(prev._onStateChanged) == "function" then
+			pcall(prev._onStateChanged, false)
+		end
+		inspectorFrame.Visible = false
+		inspectorFrame.Position = UDim2.new(1, 0, 0, 0)
+		if escapeConn then
+			escapeConn:Disconnect()
+			escapeConn = nil
+		end
+		if type(onLayoutChanged) == "function" then
+			onLayoutChanged(false, false)
+		end
+		return true
+	end
+
+	connectSignal(pagesContainer:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if activePanel and inspectorFrame.Visible then
+			syncInspectorBounds(false)
+		end
+	end)
+
+	local function createPanel(opts, onStateChanged)
+		opts = opts or {}
+		local container = new("Frame", {
+			Name = "InspectorPanel",
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Visible = false,
+			ZIndex = 25,
+			Parent = inspectorFrame,
+		})
+
+		local header = new("Frame", {
+			Name = "InspectorHeader",
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 44),
+			ZIndex = 26,
+			Parent = container,
+		})
+		padding(header, 6, 6, 12, 10)
+
+		local headerDiv = new("Frame", {
+			Name = "Divider",
+			BackgroundColor3 = THEME.stroke,
+			BackgroundTransparency = 0.25,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 0, 0, 43),
+			Size = UDim2.new(1, 0, 0, 1),
+			ZIndex = 26,
+			Parent = container,
+		})
+		registerThemeTarget(headerDiv, "stroke")
+
+		local backBtn = new("TextButton", {
+			Name = "BackButton",
+			BackgroundColor3 = THEME.card,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 0, 0.5, 0),
+			Size = UDim2.fromOffset(64, 28),
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			TextColor3 = THEME.text,
+			Text = "   Back",
+			AutoButtonColor = false,
+			Visible = false,
+			ZIndex = 27,
+			Parent = header,
+		})
+		corner(backBtn, 6)
+		local backStroke = stroke(backBtn, THEME.stroke, 0.25)
+		registerThemeTarget(backBtn, "card")
+		registerThemeTarget(backBtn, "text")
+		registerThemeTarget(backStroke, "stroke")
+		createLucideImage(backBtn, LUCIDE_ICONS.back, {
+			anchorPoint = Vector2.new(0, 0.5),
+			position = UDim2.new(0, 6, 0.5, 0),
+			size = 13,
+			color = THEME.text,
+			zIndex = 28,
+		})
+
+		local titleLabel = new("TextLabel", {
+			Name = "Title",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 0, 0, 0),
+			Size = UDim2.new(1, -36, 1, 0),
+			Font = Enum.Font.GothamBold,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = THEME.text,
+			Text = opts.Title or "Settings",
+			ZIndex = 27,
+			Parent = header,
+		})
+		registerThemeTarget(titleLabel, "text")
+
+		local closeBtn = new("TextButton", {
+			Name = "CloseButton",
+			BackgroundColor3 = THEME.card,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, 0, 0.5, 0),
+			Size = UDim2.fromOffset(28, 28),
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 27,
+			Parent = header,
+		})
+		corner(closeBtn, 6)
+		local closeStroke = stroke(closeBtn, THEME.stroke, 0.25)
+		registerThemeTarget(closeBtn, "card")
+		registerThemeTarget(closeStroke, "stroke")
+		local closeIcon = createLucideImage(closeBtn, LUCIDE_ICONS.close, {
+			size = 14,
+			color = THEME.muted,
+			zIndex = 28,
+		})
+		registerThemeTarget(closeIcon, "muted")
+
+		local groupBar = new("ScrollingFrame", {
+			Name = "GroupTabs",
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 0, 0, 44),
+			Size = UDim2.new(1, 0, 0, 38),
+			ScrollBarThickness = 2,
+			ScrollBarImageColor3 = appliedAccentColor,
+			ScrollingDirection = Enum.ScrollingDirection.X,
+			HorizontalScrollBarInset = Enum.ScrollBarInset.None,
+			CanvasSize = UDim2.new(),
+			Visible = false,
+			ZIndex = 26,
+			Parent = container,
+		})
+		table.insert(accentScrollbars, groupBar)
+		padding(groupBar, 5, 5, 12, 12)
+		local groupBarLayout = new("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Padding = UDim.new(0, 6),
+			Parent = groupBar,
+		})
+		connectSignal(groupBarLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+			scheduleCanvasUpdate(groupBar)
+		end)
+
+		local bodyHolder = new("Frame", {
+			Name = "BodyHolder",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 0, 0, 44),
+			Size = UDim2.new(1, 0, 1, -44),
+			ZIndex = 26,
+			Parent = container,
+		})
+
+		local function makeInspectorScroll(parentFrame)
+			local sc = new("ScrollingFrame", {
+				Name = "Scroll",
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Size = UDim2.fromScale(1, 1),
+				ScrollBarThickness = 3,
+				ScrollBarImageColor3 = appliedAccentColor,
+				ScrollBarImageTransparency = 0.25,
+				VerticalScrollBarInset = Enum.ScrollBarInset.None,
+				CanvasSize = UDim2.new(),
+				ZIndex = 26,
+				Parent = parentFrame,
+			})
+			table.insert(accentScrollbars, sc)
+			padding(sc, 10, 26, 12, 12)
+			local scLayout = new("UIListLayout", {
+				FillDirection = Enum.FillDirection.Vertical,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Padding = UDim.new(0, 8),
+				Parent = sc,
+			})
+			connectSignal(scLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+				scheduleCanvasUpdate(sc)
+			end)
+			return sc
+		end
+
+		local defaultScroll = makeInspectorScroll(bodyHolder)
+		local defaultSectionBody = defaultScroll
+		local groups = {}
+		local selectedGroupName = nil
+
+		local function selectGroup(groupName)
+			selectedGroupName = groupName
+			defaultScroll.Visible = false
+			for _, g in ipairs(groups) do
+				local isSel = g.name == groupName
+				g.scroll.Visible = isSel
+				g.applyStyle(isSel)
+			end
+		end
+
+		local panel = {
+			_container = container,
+			_onStateChanged = onStateChanged,
+			_setNarrowMode = function(narrow)
+				backBtn.Visible = narrow
+				titleLabel.Position = UDim2.new(0, narrow and 72 or 0, 0, 0)
+				titleLabel.Size = UDim2.new(1, narrow and -108 or -36, 1, 0)
+			end,
+		}
+
+		function panel:CreateGroup(groupName)
+			local nameStr = tostring(groupName or ("Group " .. tostring(#groups + 1)))
+			groupBar.Visible = true
+			bodyHolder.Position = UDim2.new(0, 0, 0, 82)
+			bodyHolder.Size = UDim2.new(1, 0, 1, -82)
+
+			local pill = new("TextButton", {
+				Name = "Group_" .. nameStr,
+				BackgroundColor3 = THEME.card,
+				BorderSizePixel = 0,
+				AutomaticSize = Enum.AutomaticSize.X,
+				Size = UDim2.fromOffset(0, 26),
+				Font = Enum.Font.GothamMedium,
+				TextSize = 12,
+				TextColor3 = THEME.muted,
+				Text = nameStr,
+				AutoButtonColor = false,
+				LayoutOrder = #groups + 1,
+				ZIndex = 27,
+				Parent = groupBar,
+			})
+			corner(pill, 6)
+			padding(pill, 0, 0, 10, 10)
+			local pillStroke = stroke(pill, THEME.stroke, 0.25)
+
+			local gScroll = makeInspectorScroll(bodyHolder)
+			gScroll.Visible = false
+			local gSectionBody = gScroll
+
+			local isSel = false
+			local function applyStyle(sel)
+				if sel ~= nil then
+					isSel = sel == true
+				end
+				if not pill.Parent then
+					return
+				end
+				if isSel then
+					pill.BackgroundColor3 = appliedAccentColor
+					pill.TextColor3 = getButtonTextColor()
+					pillStroke.Color = appliedAccentColor
+				else
+					pill.BackgroundColor3 = THEME.card
+					pill.TextColor3 = THEME.muted
+					pillStroke.Color = THEME.stroke
+				end
+			end
+			registerThemeRefresher(function()
+				applyStyle()
+			end)
+			registerAccentRefresher(function()
+				applyStyle()
+			end)
+
+			local entry = {
+				name = nameStr,
+				scroll = gScroll,
+				applyStyle = applyStyle,
+			}
+			table.insert(groups, entry)
+
+			connectSignal(pill.Activated, function()
+				selectGroup(nameStr)
+			end)
+
+			local groupApi = {}
+			function groupApi:CreateSection(secTitle)
+				local sec = createSection(gScroll, secTitle, gScroll)
+				gSectionBody = sec._body
+				return sec
+			end
+			groupApi.Section = function(_, secProps)
+				secProps = secProps or {}
+				return groupApi:CreateSection(secProps.Title or secProps.Name or "Section")
+			end
+			bindElementCreators(groupApi, function()
+				return gSectionBody
+			end, gScroll)
+
+			if not selectedGroupName then
+				selectGroup(nameStr)
+			end
+			scheduleCanvasUpdate(groupBar)
+			return groupApi
+		end
+		panel.Group = panel.CreateGroup
+
+		function panel:CreateSection(secTitle)
+			local sec = createSection(defaultScroll, secTitle, defaultScroll)
+			defaultSectionBody = sec._body
+			return sec
+		end
+		panel.Section = function(_, secProps)
+			secProps = secProps or {}
+			return panel:CreateSection(secProps.Title or secProps.Name or "Section")
+		end
+		bindElementCreators(panel, function()
+			return defaultSectionBody
+		end, defaultScroll)
+
+		function panel:Open()
+			closeActiveDropdown()
+			if activePanel and activePanel ~= panel then
+				activePanel._container.Visible = false
+				if type(activePanel._onStateChanged) == "function" then
+					pcall(activePanel._onStateChanged, false)
+				end
+			end
+			local wasAlreadyOpen = activePanel ~= nil
+			activePanel = panel
+			container.Visible = true
+			inspectorFrame.Visible = true
+			syncInspectorBounds(not wasAlreadyOpen)
+			if type(onStateChanged) == "function" then
+				pcall(onStateChanged, true)
+			end
+			if not escapeConn then
+				escapeConn = connectSignal(UserInputService.InputBegan, function(input, processed)
+					if processed then
+						return
+					end
+					if input.KeyCode == Enum.KeyCode.Escape then
+						closeCurrent()
+					end
+				end)
+			end
+		end
+
+		function panel:Close()
+			if activePanel == panel then
+				closeCurrent()
+			end
+		end
+
+		function panel:IsOpen()
+			return activePanel == panel
+		end
+
+		function panel:SetTitle(text)
+			titleLabel.Text = tostring(text or "")
+		end
+
+		connectSignal(closeBtn.Activated, function()
+			panel:Close()
+		end)
+		connectSignal(backBtn.Activated, function()
+			panel:Close()
+		end)
+
+		return panel
+	end
+
+	return {
+		createPanel = createPanel,
+		close = closeCurrent,
+		isOpen = function()
+			return activePanel ~= nil
+		end,
+		frame = inspectorFrame,
+	}
+end
+
 local function createTabApi(tabFrame, scrollFrame, contentTitle)
 	local currentSectionBody = scrollFrame
 
@@ -4800,25 +5531,135 @@ local function createTabApi(tabFrame, scrollFrame, contentTitle)
 	return tab
 end
 
-local function createSidebarButton(sidebarList, windowState, tabData, accentIndicators)
-	local iconSpec = resolveUiIcon(tabData.icon)
-	local hasIcon = iconSpec ~= nil and type(iconSpec.image) == "string" and iconSpec.image ~= ""
-	local textLeft = hasIcon and TAB_TEXT_LEFT_WITH_ICON or TAB_TEXT_LEFT_NO_ICON
+local function getTabMonogram(title)
+	local cleaned = trimText(tostring(title or "T"))
+	if cleaned == "" then
+		return "T"
+	end
+	local first, second = string.match(cleaned, "^(%a)%S*%s+(%a)")
+	if first and second then
+		return string.upper(first .. second)
+	end
+	return string.upper(string.sub(cleaned, 1, 2))
+end
 
-	local function applyTabIconLayout(iconLabel, titleLabel)
-		local withIcon = iconLabel ~= nil and iconLabel.Parent ~= nil
-		local left = withIcon and TAB_TEXT_LEFT_WITH_ICON or TAB_TEXT_LEFT_NO_ICON
-		if titleLabel then
-			titleLabel.Position = UDim2.new(0, left, 0, 0)
-			titleLabel.Size = UDim2.new(1, -left - 4, 1, 0)
+local function createRailTooltipController(screenGui)
+	local tip = new("Frame", {
+		Name = "RailTooltip",
+		BackgroundColor3 = THEME.window,
+		BorderSizePixel = 0,
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0),
+		Visible = false,
+		ZIndex = 65,
+		Parent = screenGui,
+	})
+	corner(tip, 8)
+	local tipStroke = stroke(tip, THEME.stroke, 0.15)
+	padding(tip, 6, 6, 10, 10)
+	registerThemeTarget(tip, "window")
+
+	local row = new("Frame", {
+		Name = "Row",
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0),
+		ZIndex = 66,
+		Parent = tip,
+	})
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 6),
+		Parent = row,
+	})
+
+	local activeDot = new("Frame", {
+		Name = "ActiveDot",
+		BackgroundColor3 = appliedAccentColor,
+		BorderSizePixel = 0,
+		Size = UDim2.fromOffset(6, 6),
+		Visible = false,
+		LayoutOrder = 1,
+		ZIndex = 66,
+		Parent = row,
+	})
+	corner(activeDot, 3)
+
+	local textLabel = new("TextLabel", {
+		Name = "Label",
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextColor3 = THEME.text,
+		Text = "",
+		LayoutOrder = 2,
+		ZIndex = 66,
+		Parent = row,
+	})
+	registerThemeTarget(textLabel, "text")
+
+	local currentAnchor = nil
+
+	local function hide()
+		currentAnchor = nil
+		if tip.Parent then
+			tip.Visible = false
 		end
 	end
+
+	local function show(anchorObj, labelText, isActive, compactBottom)
+		if not tip.Parent or not anchorObj or not anchorObj.Parent then
+			return
+		end
+		currentAnchor = anchorObj
+		textLabel.Text = tostring(labelText or "")
+		activeDot.Visible = isActive == true
+		activeDot.BackgroundColor3 = appliedAccentColor
+		tipStroke.Color = isActive and appliedAccentColor or THEME.stroke
+		tip.BackgroundColor3 = THEME.window
+		textLabel.TextColor3 = THEME.text
+		tip.Visible = true
+
+		task.defer(function()
+			if not tip.Parent or currentAnchor ~= anchorObj or not anchorObj.Parent then
+				return
+			end
+			local aPos = anchorObj.AbsolutePosition
+			local aSize = anchorObj.AbsoluteSize
+			local tSize = tip.AbsoluteSize
+			local vp = screenGui.AbsoluteSize
+			if compactBottom then
+				local x = math.clamp(aPos.X + (aSize.X - tSize.X) * 0.5, 8, math.max(8, vp.X - tSize.X - 8))
+				local y = math.max(8, aPos.Y - tSize.Y - 10)
+				tip.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+			else
+				local x = math.min(vp.X - tSize.X - 8, aPos.X + aSize.X + 12)
+				local y = math.clamp(aPos.Y + (aSize.Y - tSize.Y) * 0.5, 8, math.max(8, vp.Y - tSize.Y - 8))
+				tip.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+			end
+		end)
+	end
+
+	return {
+		show = show,
+		hide = hide,
+		frame = tip,
+	}
+end
+
+local function createSidebarButton(sidebarList, windowState, tabData, railTooltip, isCompactFn)
+	local iconSpec = resolveUiIcon(tabData.icon)
+	local hasIcon = iconSpec ~= nil and type(iconSpec.image) == "string" and iconSpec.image ~= ""
 
 	local function mountTabIcon(parent, spec)
 		return createIconImage(parent, spec, {
 			name = "Icon",
-			anchorPoint = Vector2.new(0, 0.5),
-			position = UDim2.new(0, 10, 0.5, 0),
+			anchorPoint = Vector2.new(0.5, 0.5),
+			position = UDim2.fromScale(0.5, 0.5),
 			size = TAB_ICON_SIZE,
 			color = THEME.muted,
 			zIndex = 2,
@@ -4827,60 +5668,56 @@ local function createSidebarButton(sidebarList, windowState, tabData, accentIndi
 
 	local button = new("TextButton", {
 		Name = "Tab_" .. tabData.id,
-		BackgroundColor3 = THEME.content,
+		BackgroundColor3 = THEME.cardHover,
+		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 36),
+		Size = UDim2.fromOffset(RAIL.iconButtonSize, RAIL.iconButtonSize),
 		Text = "",
 		AutoButtonColor = false,
 		LayoutOrder = tabData.order,
 		Parent = sidebarList,
 	})
-	corner(button, 8)
-
-	local indicator = new("Frame", {
-		Name = "Indicator",
-		BackgroundColor3 = THEME.accent,
-		BorderSizePixel = 0,
-		Size = UDim2.new(0, 3, 0, 18),
-		Position = UDim2.new(0, 4, 0.5, -9),
-		Visible = false,
-		Parent = button,
-	})
-	corner(indicator, 2)
-
-	if type(accentIndicators) == "table" then
-		table.insert(accentIndicators, indicator)
-	end
+	corner(button, CARD_CORNER)
 
 	local iconLabel
 	if hasIcon then
 		iconLabel = mountTabIcon(button, iconSpec)
 	end
 
-	local titleLabel = new("TextLabel", {
-		Name = "Title",
+	local fallbackLabel = new("TextLabel", {
+		Name = "Monogram",
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, textLeft, 0, 0),
-		Size = UDim2.new(1, -textLeft - 4, 1, 0),
-		Font = Enum.Font.GothamMedium,
-		TextSize = 14,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextYAlignment = Enum.TextYAlignment.Center,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.fromScale(1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
 		TextColor3 = THEME.muted,
-		Text = tabData.title,
+		Text = getTabMonogram(tabData.title),
+		Visible = not hasIcon,
 		ZIndex = 2,
 		Parent = button,
 	})
-	applyTabIconLayout(iconLabel, titleLabel)
 
 	local isTabSelected = false
+	local isHovered = false
+
 	local function applyTabTheme()
-		button.BackgroundColor3 = isTabSelected and THEME.card or THEME.content
-		local labelColor = isTabSelected and THEME.text or THEME.muted
-		titleLabel.TextColor3 = labelColor
+		if not button.Parent then
+			return
+		end
+		if isTabSelected then
+			button.BackgroundColor3 = appliedAccentColor
+			button.BackgroundTransparency = 0
+		elseif isHovered then
+			button.BackgroundColor3 = THEME.cardHover
+			button.BackgroundTransparency = 0.2
+		else
+			button.BackgroundColor3 = THEME.cardHover
+			button.BackgroundTransparency = 1
+		end
+		local fg = isTabSelected and getButtonTextColor() or THEME.muted
+		fallbackLabel.TextColor3 = fg
 		if iconLabel then
-			iconLabel.ImageColor3 = labelColor
+			iconLabel.ImageColor3 = fg
 		end
 	end
 
@@ -4895,21 +5732,40 @@ local function createSidebarButton(sidebarList, windowState, tabData, accentIndi
 			end
 			iconLabel = mountTabIcon(button, deferredSpec)
 			if iconLabel then
-				applyTabIconLayout(iconLabel, titleLabel)
+				fallbackLabel.Visible = false
 				applyTabTheme()
 			end
 		end)
 	end
 	registerThemeRefresher(applyTabTheme)
+	registerAccentRefresher(applyTabTheme)
 
 	local function setSelected(selected)
 		isTabSelected = selected == true
 		applyTabTheme()
-		indicator.Visible = selected
 		tabData.frame.Visible = selected
 	end
 
+	connectSignal(button.MouseEnter, function()
+		isHovered = true
+		applyTabTheme()
+		if railTooltip then
+			railTooltip.show(button, tabData.title, isTabSelected, isCompactFn and isCompactFn() or false)
+		end
+	end)
+
+	connectSignal(button.MouseLeave, function()
+		isHovered = false
+		applyTabTheme()
+		if railTooltip then
+			railTooltip.hide()
+		end
+	end)
+
 	connectSignal(button.MouseButton1Click, function()
+		if railTooltip then
+			railTooltip.hide()
+		end
 		windowState.selectTab(tabData.id)
 	end)
 
@@ -4929,17 +5785,19 @@ local function createUiSettingsPage(pagesContainer, config)
 		Name = "Scroll",
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Size = UDim2.new(1, -10, 1, 0),
+		Size = UDim2.new(1, 0, 1, 0),
 		Position = UDim2.new(0, 0, 0, 0),
 		ScrollBarThickness = 3,
 		ScrollBarImageColor3 = appliedAccentColor,
+		ScrollBarImageTransparency = 0.25,
+		VerticalScrollBarInset = Enum.ScrollBarInset.None,
 		CanvasSize = UDim2.new(),
 		Parent = page,
 	})
 	if type(config.accentScrollbars) == "table" then
 		table.insert(config.accentScrollbars, scroll)
 	end
-	padding(scroll, 0, 16, 20, 16)
+	padding(scroll, 12, 22, 16, 16)
 
 	local list = new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
@@ -5003,7 +5861,7 @@ local function createUiSettingsPage(pagesContainer, config)
 	local scaleSlider = appearance:CreateSlider({
 		Name = "UI Scale",
 		Content = "Overall menu size as a percentage",
-		Range = { MIN_WINDOW_SCALE, MAX_WINDOW_SCALE },
+		Range = { WIN_BOUNDS.minScale, WIN_BOUNDS.maxScale },
 		Increment = 5,
 		Suffix = "%",
 		CurrentValue = config.getWindowScale(),
@@ -5014,7 +5872,7 @@ local function createUiSettingsPage(pagesContainer, config)
 	local titleSizeSlider = appearance:CreateSlider({
 		Name = "Content Title Size",
 		Content = "Tab title text size at the top of the page",
-		Range = { MIN_CONTENT_TITLE_SIZE, MAX_CONTENT_TITLE_SIZE },
+		Range = { WIN_BOUNDS.minTitleSize, WIN_BOUNDS.maxTitleSize },
 		Increment = 1,
 		Suffix = "px",
 		CurrentValue = config.getContentTitleSize(),
@@ -5220,7 +6078,7 @@ local function windowIconButton(headerBar, buttonName, xOffset, onClick, chromeC
 		return getChromeIconColor()
 	end
 
-	local _, gearIcon = createLucideImage(btn, LUCIDE_ICON_SETTINGS, {
+	local _, gearIcon = createLucideImage(btn, LUCIDE_ICONS.settings, {
 		size = CHROME_ICON_SIZE,
 		color = getIdleChromeColor(),
 		zIndex = 2,
@@ -5251,17 +6109,27 @@ local function windowIconButton(headerBar, buttonName, xOffset, onClick, chromeC
 	}
 end
 
-local function createWindowHeader(root, settings, title, subtitle, folderName, appliedAccentColor)
+local function createWindowHeader(sheetIsland, settings, title, subtitle, windowLogo)
 	local headerBar = new("Frame", {
 		Name = "Header",
-		BackgroundColor3 = THEME.sidebar,
+		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, HEADER_HEIGHT),
-		Parent = root,
+		Parent = sheetIsland,
 	})
-	corner(headerBar, CORNER)
-	registerThemeTarget(headerBar, "sidebar")
-	padding(headerBar, 12, 12, 16, 16)
+	padding(headerBar, 8, 8, 16, 12)
+
+	local headerDivider = new("Frame", {
+		Name = "HeaderDivider",
+		BackgroundColor3 = THEME.stroke,
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		Position = UDim2.new(0, 0, 0, HEADER_HEIGHT - 1),
+		Size = UDim2.new(1, 0, 0, 1),
+		ZIndex = 3,
+		Parent = sheetIsland,
+	})
+	registerThemeTarget(headerDivider, "stroke")
 
 	local headerBrand = new("Frame", {
 		Name = "Brand",
@@ -5270,48 +6138,70 @@ local function createWindowHeader(root, settings, title, subtitle, folderName, a
 		Parent = headerBar,
 	})
 
-	local windowLogo = createWindowLogoController(settings, title, appliedAccentColor, folderName)
-	windowLogo.mount(headerBrand, {
-		size = WINDOW_LOGO_SIZE,
-		anchorPoint = Vector2.new(0, 0.5),
-		position = UDim2.new(0, 0, 0.5, 0),
+	local compactLogoWrap = new("Frame", {
+		Name = "CompactLogo",
+		BackgroundColor3 = appliedAccentColor,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.fromOffset(RAIL.compactLogoSize, RAIL.compactLogoSize),
+		Visible = false,
+		Parent = headerBrand,
 	})
-	registerAccentRefresher(windowLogo.refreshAccent)
+	corner(compactLogoWrap, 8)
+	windowLogo.mount(compactLogoWrap, {
+		size = RAIL.compactLogoSize - 4,
+		anchorPoint = Vector2.new(0.5, 0.5),
+		position = UDim2.fromScale(0.5, 0.5),
+		textSize = 14,
+		onAccent = true,
+	})
+	registerAccentRefresher(function(color)
+		if compactLogoWrap.Parent then
+			compactLogoWrap.BackgroundColor3 = color
+		end
+	end)
 
 	local textStack = new("Frame", {
 		Name = "TitleStack",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, HEADER_TEXT_LEFT, 0.5, 0),
-		Size = UDim2.new(1, -HEADER_TEXT_LEFT, 0, HEADER_TEXT_STACK_HEIGHT),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.new(1, 0, 0, 36),
 		Parent = headerBrand,
 	})
 
-	local titleLabel = new("TextLabel", {
+	local pageTitle = new("TextLabel", {
+		Name = "PageTitle",
 		BackgroundTransparency = 1,
 		Position = UDim2.new(0, 0, 0, 0),
-		Size = UDim2.new(1, 0, 0, 18),
+		Size = UDim2.new(1, 0, 0, 20),
 		Font = Enum.Font.GothamBold,
-		TextSize = 15,
+		TextSize = WIN_BOUNDS.defaultTitleSize,
 		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextColor3 = THEME.text,
 		Text = title,
 		Parent = textStack,
 	})
-	registerThemeTarget(titleLabel, "text")
+	registerThemeTarget(pageTitle, "text")
 
+	local subtitleText = (type(title) == "string" and title ~= "") and title or subtitle
 	local subtitleLabel = new("TextLabel", {
+		Name = "Subtitle",
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0, 20),
+		Position = UDim2.new(0, 0, 0, 21),
 		Size = UDim2.new(1, 0, 0, 14),
 		Font = Enum.Font.Gotham,
-		TextSize = 11,
+		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = getHeaderSubtitleColor(),
-		Text = subtitle,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextColor3 = THEME.muted,
+		Text = subtitleText,
 		Active = false,
 		Parent = textStack,
 	})
+	registerThemeTarget(subtitleLabel, "muted")
 
 	local headerDragHandle = new("Frame", {
 		Name = "DragHandle",
@@ -5322,42 +6212,85 @@ local function createWindowHeader(root, settings, title, subtitle, folderName, a
 		Parent = headerBar,
 	})
 
+	local function setCompactMode(isCompact)
+		compactLogoWrap.Visible = isCompact == true
+		local leftOffset = isCompact and (RAIL.compactLogoSize + 8) or 0
+		textStack.Position = UDim2.new(0, leftOffset, 0.5, 0)
+		textStack.Size = UDim2.new(1, -leftOffset, 0, 36)
+	end
+
 	return {
 		headerBar = headerBar,
 		headerDragHandle = headerDragHandle,
+		pageTitle = pageTitle,
 		subtitleLabel = subtitleLabel,
-		windowLogo = windowLogo,
+		setCompactMode = setCompactMode,
 	}
 end
 
-local function createWindowSidebar(body, accentScrollbars)
-	local sidebar = new("Frame", {
-		Name = "Sidebar",
-		BackgroundTransparency = 1,
+local function createWindowSidebar(root, accentScrollbars, windowLogo, title, railTooltip, onLogoClick)
+	local railIsland = new("Frame", {
+		Name = "RailIsland",
+		BackgroundColor3 = THEME.sidebar,
 		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 0, 0),
+		Position = UDim2.fromOffset(0, 0),
 		Size = UDim2.new(0, SIDEBAR_WIDTH, 1, 0),
-		Parent = body,
+		ClipsDescendants = true,
+		Parent = root,
 	})
-	padding(sidebar, 16, 0, 0, 0)
+	corner(railIsland, CORNER)
+	local railStroke = stroke(railIsland, THEME.stroke, 0.2)
+	registerThemeTarget(railIsland, "sidebar")
+	registerThemeTarget(railStroke, "stroke")
+
+	local logoBtn = new("TextButton", {
+		Name = "RailLogo",
+		BackgroundColor3 = appliedAccentColor,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 10),
+		Size = UDim2.fromOffset(RAIL.iconButtonSize, RAIL.iconButtonSize),
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 3,
+		Parent = railIsland,
+	})
+	corner(logoBtn, CARD_CORNER)
+	windowLogo.mount(logoBtn, {
+		size = WINDOW_LOGO_SIZE - 4,
+		anchorPoint = Vector2.new(0.5, 0.5),
+		position = UDim2.fromScale(0.5, 0.5),
+		textSize = 16,
+		onAccent = true,
+	})
+	registerAccentRefresher(function(color)
+		if logoBtn.Parent then
+			logoBtn.BackgroundColor3 = color
+		end
+	end)
 
 	local tabScroll = new("ScrollingFrame", {
 		Name = "TabList",
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 0, 0),
-		Size = UDim2.new(1, 0, 1, -(PROFILE_CARD_HEIGHT + 8)),
-		ScrollBarThickness = 2,
+		Position = UDim2.new(0, 0, 0, 56),
+		Size = UDim2.new(1, 0, 1, -112),
+		ScrollBarThickness = 3,
 		ScrollBarImageColor3 = appliedAccentColor,
+		ScrollBarImageTransparency = 0.25,
+		VerticalScrollBarInset = Enum.ScrollBarInset.None,
+		HorizontalScrollBarInset = Enum.ScrollBarInset.None,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		CanvasSize = UDim2.new(),
-		Parent = sidebar,
+		Parent = railIsland,
 	})
 	table.insert(accentScrollbars, tabScroll)
-	padding(tabScroll, 0, 10, 10, 10)
+	local tabScrollPad = padding(tabScroll, 2, 2, 0, 0)
 
 	local tabListLayout = new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Top,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		Padding = UDim.new(0, 6),
 		Parent = tabScroll,
@@ -5365,34 +6298,41 @@ local function createWindowSidebar(body, accentScrollbars)
 	connectSignal(tabListLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 		scheduleCanvasUpdate(tabScroll)
 	end)
+	connectSignal(tabScroll:GetPropertyChangedSignal("CanvasPosition"), function()
+		if railTooltip then
+			railTooltip.hide()
+		end
+	end)
 	scheduleCanvasUpdate(tabScroll)
 
-	local profileCard = new("Frame", {
+	local profileCard = new("TextButton", {
 		Name = "Profile",
 		BackgroundColor3 = THEME.card,
 		BorderSizePixel = 0,
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 10, 1, -8),
-		Size = UDim2.new(1, -20, 0, PROFILE_CARD_HEIGHT),
-		Parent = sidebar,
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -10),
+		Size = UDim2.fromOffset(PROFILE_AVATAR_SIZE, PROFILE_AVATAR_SIZE),
+		Text = "",
+		AutoButtonColor = false,
+		ClipsDescendants = true,
+		ZIndex = 3,
+		Parent = railIsland,
 	})
-	corner(profileCard, 8)
+	corner(profileCard, PROFILE_AVATAR_SIZE / 2)
+	local profileStroke = stroke(profileCard, THEME.stroke, 0.25)
 	registerThemeTarget(profileCard, "card")
-
-	local profileTextLeft = PROFILE_PAD_X + PROFILE_AVATAR_SIZE + PROFILE_TEXT_GAP
-	local profileTextRight = PROFILE_PAD_X
+	registerThemeTarget(profileStroke, "stroke")
 
 	local avatar = new("ImageLabel", {
-		BackgroundColor3 = THEME.content,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, PROFILE_PAD_X, 0.5, -PROFILE_AVATAR_SIZE / 2),
-		Size = UDim2.new(0, PROFILE_AVATAR_SIZE, 0, PROFILE_AVATAR_SIZE),
+		Name = "Avatar",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
 		Parent = profileCard,
 	})
 	corner(avatar, PROFILE_AVATAR_SIZE / 2)
 
-	local displayName = "Anonymous"
-	local userName = "@anonymous"
+	local displayName = "Player"
+	local userName = "@player"
 	if LocalPlayer then
 		displayName = LocalPlayer.DisplayName
 		userName = "@" .. LocalPlayer.Name
@@ -5404,42 +6344,90 @@ local function createWindowSidebar(body, accentScrollbars)
 					Enum.ThumbnailSize.Size48x48
 				)
 			end)
-			if ok then
+			if ok and avatar.Parent then
 				avatar.Image = content
 			end
 		end)
 	end
 
-	local profileDisplayName = new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, profileTextLeft, 0, PROFILE_PAD_Y),
-		Size = UDim2.new(1, -(profileTextLeft + profileTextRight), 0, 16),
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = THEME.text,
-		Text = displayName,
-		Parent = profileCard,
-	})
-	registerThemeTarget(profileDisplayName, "text")
+	local profileTipText = displayName .. " (" .. userName .. ")"
+	local isCompact = false
 
-	local profileUserName = new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, profileTextLeft, 0, PROFILE_PAD_Y + 16 + PROFILE_NAME_LINE_GAP),
-		Size = UDim2.new(1, -(profileTextLeft + profileTextRight), 0, 14),
-		Font = Enum.Font.Gotham,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = THEME.muted,
-		Text = userName,
-		Parent = profileCard,
-	})
-	registerThemeTarget(profileUserName, "muted")
+	connectSignal(logoBtn.MouseEnter, function()
+		if railTooltip then
+			railTooltip.show(logoBtn, title or "Sempat UI", false, isCompact)
+		end
+	end)
+	connectSignal(logoBtn.MouseLeave, function()
+		if railTooltip then
+			railTooltip.hide()
+		end
+	end)
+	connectSignal(logoBtn.Activated, function()
+		if railTooltip then
+			railTooltip.hide()
+		end
+		if type(onLogoClick) == "function" then
+			onLogoClick()
+		end
+	end)
+
+	connectSignal(profileCard.MouseEnter, function()
+		if railTooltip then
+			railTooltip.show(profileCard, profileTipText, false, isCompact)
+		end
+	end)
+	connectSignal(profileCard.MouseLeave, function()
+		if railTooltip then
+			railTooltip.hide()
+		end
+	end)
+
+	local function setCompactMode(compact)
+		isCompact = compact == true
+		if railTooltip then
+			railTooltip.hide()
+		end
+		if isCompact then
+			railIsland.Position = UDim2.new(0, 0, 1, -RAIL.compactDockHeight)
+			railIsland.Size = UDim2.new(1, 0, 0, RAIL.compactDockHeight)
+			logoBtn.Visible = false
+			profileCard.Visible = false
+			tabScroll.Position = UDim2.new(0, 0, 0, 0)
+			tabScroll.Size = UDim2.new(1, 0, 1, 0)
+			tabScroll.ScrollingDirection = Enum.ScrollingDirection.X
+			tabScrollPad.PaddingTop = UDim.new(0, 0)
+			tabScrollPad.PaddingBottom = UDim.new(0, 0)
+			tabScrollPad.PaddingLeft = UDim.new(0, 8)
+			tabScrollPad.PaddingRight = UDim.new(0, 30)
+			tabListLayout.FillDirection = Enum.FillDirection.Horizontal
+			tabListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+			tabListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		else
+			railIsland.Position = UDim2.fromOffset(0, 0)
+			railIsland.Size = UDim2.new(0, SIDEBAR_WIDTH, 1, 0)
+			logoBtn.Visible = true
+			profileCard.Visible = true
+			tabScroll.Position = UDim2.new(0, 0, 0, 56)
+			tabScroll.Size = UDim2.new(1, 0, 1, -112)
+			tabScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+			tabScrollPad.PaddingTop = UDim.new(0, 2)
+			tabScrollPad.PaddingBottom = UDim.new(0, 2)
+			tabScrollPad.PaddingLeft = UDim.new(0, 0)
+			tabScrollPad.PaddingRight = UDim.new(0, 0)
+			tabListLayout.FillDirection = Enum.FillDirection.Vertical
+			tabListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+			tabListLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+		end
+		scheduleCanvasUpdate(tabScroll)
+	end
 
 	return {
-		sidebar = sidebar,
+		sidebar = railIsland,
+		railStroke = railStroke,
 		tabScroll = tabScroll,
 		profileCard = profileCard,
+		setCompactMode = setCompactMode,
 	}
 end
 
@@ -5448,8 +6436,8 @@ local function createWindowThemeApi(refs)
 		for _, panel in ipairs(refs.windowPanels) do
 			panel.BackgroundTransparency = transparency
 		end
-		if refs.rootStroke then
-			refs.rootStroke.Transparency = 0.25 + (transparency * 0.5)
+		for _, panelStroke in ipairs(refs.windowStrokes or {}) do
+			panelStroke.Transparency = 0.2 + (transparency * 0.45)
 		end
 	end
 
@@ -5482,9 +6470,6 @@ local function createWindowThemeApi(refs)
 		if gear then
 			gear.RefreshAccent()
 		end
-		if refs.subtitleLabel and refs.subtitleLabel.Parent then
-			refs.subtitleLabel.TextColor3 = getHeaderSubtitleColor()
-		end
 		runAccentRefreshers(color)
 	end
 
@@ -5493,12 +6478,19 @@ local function createWindowThemeApi(refs)
 		refs.setThemeName(preset.name)
 		appliedThemeName = preset.name
 		applyThemeColors(preset.colors)
-		refs.root.BackgroundColor3 = THEME.window
-		refs.headerBar.BackgroundColor3 = THEME.sidebar
-		refs.body.BackgroundColor3 = THEME.content
-		refs.profileCard.BackgroundColor3 = THEME.card
-		if refs.rootStroke then
-			refs.rootStroke.Color = THEME.stroke
+		if refs.railIsland and refs.railIsland.Parent then
+			refs.railIsland.BackgroundColor3 = THEME.sidebar
+		end
+		if refs.sheetIsland and refs.sheetIsland.Parent then
+			refs.sheetIsland.BackgroundColor3 = THEME.content
+		end
+		if refs.profileCard and refs.profileCard.Parent then
+			refs.profileCard.BackgroundColor3 = THEME.card
+		end
+		for _, panelStroke in ipairs(refs.windowStrokes or {}) do
+			if panelStroke.Parent then
+				panelStroke.Color = THEME.stroke
+			end
 		end
 		local pageTitle = refs.getPageTitle()
 		if pageTitle and pageTitle.Parent then
@@ -5506,22 +6498,19 @@ local function createWindowThemeApi(refs)
 		end
 		applyThemeTargets()
 		runThemeRefreshers()
-		if refs.subtitleLabel and refs.subtitleLabel.Parent then
-			refs.subtitleLabel.TextColor3 = getHeaderSubtitleColor()
-		end
 		applyWindowAccent(appliedAccentColor)
 	end
 
 	local function scaleFromWindowSize(size)
 		return math.clamp(
 			math.floor(((size.X / WINDOW_SIZE.X + size.Y / WINDOW_SIZE.Y) / 2) * 100 + 0.5),
-			MIN_WINDOW_SCALE,
-			MAX_WINDOW_SCALE
+			WIN_BOUNDS.minScale,
+			WIN_BOUNDS.maxScale
 		)
 	end
 
 	local function sizeFromWindowScale(scalePercent)
-		local scale = math.clamp(scalePercent or refs.defaultWindowScale, MIN_WINDOW_SCALE, MAX_WINDOW_SCALE) / 100
+		local scale = math.clamp(scalePercent or refs.defaultWindowScale, WIN_BOUNDS.minScale, WIN_BOUNDS.maxScale) / 100
 		return Vector2.new(
 			math.floor(WINDOW_SIZE.X * scale + 0.5),
 			math.floor(WINDOW_SIZE.Y * scale + 0.5)
@@ -5529,14 +6518,14 @@ local function createWindowThemeApi(refs)
 	end
 
 	local function applyWindowSize(size)
-		local width = math.clamp(math.floor(size.X + 0.5), MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
-		local height = math.clamp(math.floor(size.Y + 0.5), MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT)
+		local width = math.clamp(math.floor(size.X + 0.5), WIN_BOUNDS.minWidth, WIN_BOUNDS.maxWidth)
+		local height = math.clamp(math.floor(size.Y + 0.5), WIN_BOUNDS.minHeight, WIN_BOUNDS.maxHeight)
 		refs.root.Size = UDim2.fromOffset(width, height)
 		refs.setWindowScale(scaleFromWindowSize(Vector2.new(width, height)))
 	end
 
 	local function applyWindowScale(scalePercent)
-		local scale = math.clamp(math.floor(scalePercent or refs.defaultWindowScale), MIN_WINDOW_SCALE, MAX_WINDOW_SCALE)
+		local scale = math.clamp(math.floor(scalePercent or refs.defaultWindowScale), WIN_BOUNDS.minScale, WIN_BOUNDS.maxScale)
 		refs.setWindowScale(scale)
 		applyWindowSize(sizeFromWindowScale(scale))
 	end
@@ -5544,8 +6533,8 @@ local function createWindowThemeApi(refs)
 	local function applyContentTitleSize(size)
 		local nextSize = math.clamp(
 			math.floor(size or refs.defaultContentTitleSize),
-			MIN_CONTENT_TITLE_SIZE,
-			MAX_CONTENT_TITLE_SIZE
+			WIN_BOUNDS.minTitleSize,
+			WIN_BOUNDS.maxTitleSize
 		)
 		refs.setContentTitleSize(nextSize)
 		local pageTitle = refs.getPageTitle()
@@ -5594,6 +6583,9 @@ local function createWindowState(refs)
 	local function setWindowVisible(isVisible)
 		windowVisible = isVisible == true
 		refs.root.Visible = windowVisible
+		if not windowVisible and type(refs.onWindowHidden) == "function" then
+			refs.onWindowHidden()
+		end
 		local fab = refs.getMobileFab()
 		if fab then
 			fab.Visible = refs.isMobile and refs.getShowMobileFab() and not windowVisible
@@ -5669,7 +6661,7 @@ local function createWindowState(refs)
 			Size = UDim2.new(0, resizeHandleSize, 0, resizeHandleSize),
 			Text = "",
 			AutoButtonColor = false,
-			ZIndex = 10,
+			ZIndex = 30,
 			Parent = refs.root,
 		})
 
@@ -5689,13 +6681,13 @@ local function createWindowState(refs)
 		end
 
 		local resizeIconSize = refs.isMobile and 16 or SMALL_CHEVRON_ICON_SIZE
-		local resizeIcon = createLucideImage(resizeHandle, LUCIDE_ICON_RESIZE, {
+		local resizeIcon = createLucideImage(resizeHandle, LUCIDE_ICONS.resize, {
 			name = "ResizeIcon",
 			anchorPoint = Vector2.new(1, 1),
 			position = UDim2.new(1, -4, 1, -4),
 			size = resizeIconSize,
 			color = THEME.muted,
-			zIndex = 2,
+			zIndex = 31,
 		})
 		if resizeIcon then
 			registerThemeTarget(resizeIcon, "muted")
@@ -5852,7 +6844,7 @@ local function createWindowUiPersistence(w)
 		if type(decoded.windowWidth) == "number" and type(decoded.windowHeight) == "number" then
 			w.applyWindowSize(Vector2.new(decoded.windowWidth, decoded.windowHeight))
 		elseif type(decoded.windowScale) == "number" then
-			local scale = math.clamp(math.floor(decoded.windowScale), MIN_WINDOW_SCALE, MAX_WINDOW_SCALE)
+			local scale = math.clamp(math.floor(decoded.windowScale), WIN_BOUNDS.minScale, WIN_BOUNDS.maxScale)
 			w.setWindowScale(scale)
 			w.applyWindowScale(scale)
 		end
@@ -5895,15 +6887,17 @@ local function bindWindowPublicApi(window, w)
 			Name = "Scroll",
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			Size = UDim2.new(1, -10, 1, 0),
+			Size = UDim2.fromScale(1, 1),
 			Position = UDim2.new(0, 0, 0, 0),
 			ScrollBarThickness = 3,
 			ScrollBarImageColor3 = appliedAccentColor,
+			ScrollBarImageTransparency = 0.25,
+			VerticalScrollBarInset = Enum.ScrollBarInset.None,
 			CanvasSize = UDim2.new(),
 			Parent = page,
 		})
 		table.insert(w.accentScrollbars, scroll)
-		padding(scroll, 0, 16, 20, 16)
+		padding(scroll, 12, 24, 14, 14)
 
 		local list = new("UIListLayout", {
 			FillDirection = Enum.FillDirection.Vertical,
@@ -5921,7 +6915,7 @@ local function bindWindowPublicApi(window, w)
 			icon = iconId,
 			order = self._tabOrder,
 			frame = page,
-		}, w.accentIndicators)
+		}, w.railTooltip, w.isCompactLayout)
 
 		local tabApi = createTabApi(page, scroll, w.pageTitle)
 		tabApi._title = tabTitle
@@ -5930,6 +6924,7 @@ local function bindWindowPublicApi(window, w)
 			id = tabId,
 			title = tabTitle or "Tab",
 			frame = page,
+			scroll = scroll,
 			api = tabApi,
 			setSelected = setSelected,
 		}
@@ -5953,6 +6948,21 @@ local function bindWindowPublicApi(window, w)
 		return popup
 	end
 	window.Popup = window.CreatePopup
+
+	function window:CreateConfigPanel(props)
+		if w.inspectorHost then
+			return w.inspectorHost.createPanel(props or {})
+		end
+		return nil
+	end
+	window.ConfigPanel = window.CreateConfigPanel
+
+	function window:CloseConfigPanel()
+		if w.inspectorHost then
+			return w.inspectorHost.close()
+		end
+		return false
+	end
 
 	function window:SetCurrentConfig(_cfg)
 		return nil
@@ -6062,6 +7072,18 @@ local function bindWindowPublicApi(window, w)
 			return
 		end
 		w.destroyed = true
+		if w.railTooltip then
+			w.railTooltip.hide()
+			if activeRailTooltip == w.railTooltip then
+				activeRailTooltip = nil
+			end
+		end
+		if w.inspectorHost then
+			w.inspectorHost.close()
+			if activeInspectorHost == w.inspectorHost then
+				activeInspectorHost = nil
+			end
+		end
 		w.disconnectToggleKey()
 		w.screenGui:Destroy()
 		if w.connectionRegistry then
@@ -6128,74 +7150,90 @@ function SempatLibrary:CreateWindow(settings)
 	})
 	protect(screenGui)
 
-	local root = new("CanvasGroup", {
+	local root = new("Frame", {
 		Name = "Window",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.new(0, WINDOW_SIZE.X, 0, WINDOW_SIZE.Y),
-		BackgroundColor3 = THEME.window,
+		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		ClipsDescendants = true,
+		ClipsDescendants = false,
 		Visible = false,
 		Parent = screenGui,
 	})
-	corner(root, CORNER)
-	local rootStroke = stroke(root, THEME.stroke, 0.25)
 
 	local accentTargets = {}
 	local accentIndicators = {}
 	local accentScrollbars = {}
 
-	local headerParts = createWindowHeader(root, settings, title, subtitle, folderName, appliedAccentColor)
-	local headerBar = headerParts.headerBar
-	local headerDragHandle = headerParts.headerDragHandle
-	local subtitleLabel = headerParts.subtitleLabel
-	local windowLogo = headerParts.windowLogo
+	local railTooltip = createRailTooltipController(screenGui)
+	activeRailTooltip = railTooltip
+	local windowLogo = createWindowLogoController(settings, title, appliedAccentColor, folderName)
+	registerAccentRefresher(windowLogo.refreshAccent)
 
-	local body = new("Frame", {
-		Name = "Body",
-		BackgroundColor3 = THEME.content,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 0, HEADER_HEIGHT),
-		Size = UDim2.new(1, 0, 1, -HEADER_HEIGHT),
-		Parent = root,
-	})
-	corner(body, CORNER)
-	registerThemeTarget(body, "content")
+	local firstTabId = nil
+	local selectTabRef = nil
 
-	local headerSeam = new("Frame", {
-		Name = "HeaderSeam",
-		BackgroundColor3 = THEME.sidebar,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 0, HEADER_HEIGHT - CORNER),
-		Size = UDim2.new(1, 0, 0, CORNER),
-		ZIndex = 0,
-		Parent = root,
-	})
-	registerThemeTarget(headerSeam, "sidebar")
-
-	local bodySeam = new("Frame", {
-		Name = "BodySeam",
-		BackgroundColor3 = THEME.content,
-		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, CORNER),
-		ZIndex = 0,
-		Parent = body,
-	})
-	registerThemeTarget(bodySeam, "content")
-
-	local sidebarParts = createWindowSidebar(body, accentScrollbars)
+	local sidebarParts = createWindowSidebar(root, accentScrollbars, windowLogo, title, railTooltip, function()
+		if firstTabId and type(selectTabRef) == "function" then
+			selectTabRef(firstTabId)
+		end
+	end)
+	local railIsland = sidebarParts.sidebar
+	local railStroke = sidebarParts.railStroke
 	local tabScroll = sidebarParts.tabScroll
 	local profileCard = sidebarParts.profileCard
 
-	local content = new("Frame", {
-		Name = "Content",
-		BackgroundTransparency = 1,
+	local sheetIsland = new("Frame", {
+		Name = "SheetIsland",
+		BackgroundColor3 = THEME.content,
 		BorderSizePixel = 0,
-		Position = UDim2.new(0, SIDEBAR_WIDTH, 0, 0),
-		Size = UDim2.new(1, -SIDEBAR_WIDTH, 1, 0),
-		Parent = body,
+		Position = UDim2.new(0, SIDEBAR_WIDTH + RAIL.gap, 0, 0),
+		Size = UDim2.new(1, -(SIDEBAR_WIDTH + RAIL.gap), 1, 0),
+		ClipsDescendants = true,
+		Parent = root,
 	})
+	corner(sheetIsland, CORNER)
+	local sheetStroke = stroke(sheetIsland, THEME.stroke, 0.2)
+	registerThemeTarget(sheetIsland, "content")
+	registerThemeTarget(sheetStroke, "stroke")
+
+	local headerParts = createWindowHeader(sheetIsland, settings, title, subtitle, windowLogo)
+	local headerBar = headerParts.headerBar
+	local headerDragHandle = headerParts.headerDragHandle
+	local subtitleLabel = headerParts.subtitleLabel
+	local pageTitle = headerParts.pageTitle
+
+	local isCompactLayout = false
+	local function applyResponsiveWindowLayout(widthPx)
+		local targetCompact = (tonumber(widthPx) or root.AbsoluteSize.X) < RAIL.compactBreakpoint
+		if targetCompact == isCompactLayout and sheetIsland.Parent then
+			-- Still ensure geometry matches when initialized
+			if targetCompact then
+				sheetIsland.Position = UDim2.fromOffset(0, 0)
+				sheetIsland.Size = UDim2.new(1, 0, 1, -(RAIL.compactDockHeight + 8))
+			else
+				sheetIsland.Position = UDim2.new(0, SIDEBAR_WIDTH + RAIL.gap, 0, 0)
+				sheetIsland.Size = UDim2.new(1, -(SIDEBAR_WIDTH + RAIL.gap), 1, 0)
+			end
+			return
+		end
+		isCompactLayout = targetCompact
+		sidebarParts.setCompactMode(isCompactLayout)
+		headerParts.setCompactMode(isCompactLayout)
+		if isCompactLayout then
+			sheetIsland.Position = UDim2.fromOffset(0, 0)
+			sheetIsland.Size = UDim2.new(1, 0, 1, -(RAIL.compactDockHeight + 8))
+		else
+			sheetIsland.Position = UDim2.new(0, SIDEBAR_WIDTH + RAIL.gap, 0, 0)
+			sheetIsland.Size = UDim2.new(1, -(SIDEBAR_WIDTH + RAIL.gap), 1, 0)
+		end
+	end
+	connectSignal(root:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if root.Parent then
+			applyResponsiveWindowLayout(root.AbsoluteSize.X)
+		end
+	end)
 
 	local windowTransparency = 0
 	if settings.WindowTransparency ~= nil then
@@ -6205,36 +7243,15 @@ function SempatLibrary:CreateWindow(settings)
 	end
 	local defaultWindowTransparency = windowTransparency
 
-	local windowPanels = { root, headerBar, headerSeam, body, bodySeam }
+	local windowPanels = { railIsland, sheetIsland }
+	local windowStrokes = { railStroke, sheetStroke }
 	local settingsGearButton
 	local defaultThemeName = DEFAULT_THEME_NAME
 	local themeName = defaultThemeName
-	local pageTitle
 
-	local topBar = new("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, CONTENT_TOPBAR_HEIGHT),
-		Parent = content,
-	})
-
-	pageTitle = new("TextLabel", {
-		Name = "PageTitle",
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 20, 0, 10),
-		Size = UDim2.new(1, -40, 0, 22),
-		Font = Enum.Font.GothamBold,
-		TextSize = DEFAULT_CONTENT_TITLE_SIZE,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = THEME.text,
-		Text = title,
-		Active = false,
-		Parent = topBar,
-	})
-	registerThemeTarget(pageTitle, "text")
-
-	local defaultContentTitleSize = DEFAULT_CONTENT_TITLE_SIZE
+	local defaultContentTitleSize = WIN_BOUNDS.defaultTitleSize
 	local contentTitleSize = defaultContentTitleSize
-	local defaultWindowScale = DEFAULT_WINDOW_SCALE
+	local defaultWindowScale = WIN_BOUNDS.defaultScale
 	local windowScale = defaultWindowScale
 	local defaultRememberPosition = false
 	local rememberPosition = defaultRememberPosition
@@ -6250,13 +7267,14 @@ function SempatLibrary:CreateWindow(settings)
 
 	local themeRefs = {
 		root = root,
-		rootStroke = rootStroke,
+		railIsland = railIsland,
+		sheetIsland = sheetIsland,
 		windowPanels = windowPanels,
+		windowStrokes = windowStrokes,
 		accentTargets = accentTargets,
 		accentIndicators = accentIndicators,
 		accentScrollbars = accentScrollbars,
 		headerBar = headerBar,
-		body = body,
 		profileCard = profileCard,
 		subtitleLabel = subtitleLabel,
 		defaultThemeName = defaultThemeName,
@@ -6282,8 +7300,14 @@ function SempatLibrary:CreateWindow(settings)
 	local applyWindowTransparency = themeApi.applyWindowTransparency
 	local applyWindowAccent = themeApi.applyWindowAccent
 	local applyWindowTheme = themeApi.applyWindowTheme
-	local applyWindowSize = themeApi.applyWindowSize
-	local applyWindowScale = themeApi.applyWindowScale
+	local applyWindowSize = function(size)
+		themeApi.applyWindowSize(size)
+		applyResponsiveWindowLayout(root.Size.X.Offset)
+	end
+	local applyWindowScale = function(scalePercent)
+		themeApi.applyWindowScale(scalePercent)
+		applyResponsiveWindowLayout(root.Size.X.Offset)
+	end
 	local applyContentTitleSize = themeApi.applyContentTitleSize
 	local applySavedWindowPosition = themeApi.applySavedWindowPosition
 
@@ -6291,6 +7315,12 @@ function SempatLibrary:CreateWindow(settings)
 	applyWindowTransparency(windowTransparency)
 	applyWindowScale(windowScale)
 	applyContentTitleSize(contentTitleSize)
+	if isMobile and screenGui.AbsoluteSize.X > 0 and screenGui.AbsoluteSize.X < 520 then
+		applyWindowSize(Vector2.new(
+			math.clamp(screenGui.AbsoluteSize.X - 24, WIN_BOUNDS.minWidth, WINDOW_SIZE.X),
+			math.clamp(screenGui.AbsoluteSize.Y - 120, WIN_BOUNDS.minHeight, 480)
+		))
+	end
 
 	local function resolveToggleKeyName(keybindSetting)
 		if keybindSetting ~= nil then
@@ -6392,12 +7422,20 @@ function SempatLibrary:CreateWindow(settings)
 	}
 	local persistUiSettings, loadUiSettings = createWindowUiPersistence(uiCtx)
 	loadUiSettings()
+	applyResponsiveWindowLayout(root.Size.X.Offset)
 
+	local inspectorHostRef = nil
 	local stateRefs = {
 		root = root,
 		screenGui = screenGui,
 		headerDragHandle = headerDragHandle,
 		isMobile = isMobile,
+		onWindowHidden = function()
+			railTooltip.hide()
+			if inspectorHostRef then
+				inspectorHostRef.close()
+			end
+		end,
 		getShowMobileFab = function()
 			return showMobileFab
 		end,
@@ -6435,18 +7473,19 @@ function SempatLibrary:CreateWindow(settings)
 		table.insert(accentTargets, mobileFabStroke)
 	end
 
-	local minimizeButton = windowChromeButton(headerBar, "MinimizeButton", LUCIDE_ICON_MINIMIZE, -44, toggleWindowVisible)
+	local minimizeButton = windowChromeButton(headerBar, "MinimizeButton", LUCIDE_ICONS.minimize, -44, toggleWindowVisible)
 
-	local closeButton = windowChromeButton(headerBar, "CloseButton", LUCIDE_ICON_CLOSE, -12, function()
+	local closeButton = windowChromeButton(headerBar, "CloseButton", LUCIDE_ICONS.close, -12, function()
 		setWindowVisible(false)
 	end)
 
 	local pages = new("Frame", {
 		Name = "Pages",
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0, CONTENT_TOPBAR_HEIGHT),
-		Size = UDim2.new(1, 0, 1, -CONTENT_TOPBAR_HEIGHT),
-		Parent = content,
+		Position = UDim2.new(0, 0, 0, HEADER_HEIGHT),
+		Size = UDim2.new(1, 0, 1, -HEADER_HEIGHT),
+		ClipsDescendants = true,
+		Parent = sheetIsland,
 	})
 
 	local window = {
@@ -6461,6 +7500,17 @@ function SempatLibrary:CreateWindow(settings)
 		ConfigManager = nil,
 	}
 
+	local inspectorHost = createWindowInspectorHost(pages, accentScrollbars, function(isOpen, isNarrow)
+		local targetScaleX = (isOpen and not isNarrow) and 0.44 or 1
+		for _, tabInfo in pairs(window._tabs) do
+			if tabInfo.scroll and tabInfo.scroll.Parent then
+				tabInfo.scroll.Size = UDim2.new(targetScaleX, 0, 1, 0)
+			end
+		end
+	end)
+	inspectorHostRef = inspectorHost
+	activeInspectorHost = inspectorHost
+
 	local function closeUiSettings()
 		if not uiSettingsPage or not uiSettingsPage.IsOpen() then
 			return false
@@ -6474,18 +7524,26 @@ function SempatLibrary:CreateWindow(settings)
 
 	local function selectTab(tabId)
 		closeUiSettings()
+		inspectorHost.close()
+		railTooltip.hide()
 		for id, tabInfo in pairs(window._tabs) do
 			tabInfo.setSelected(id == tabId)
 			if id == tabId then
 				pageTitle.Text = tabInfo.title
 			end
 		end
+		if not firstTabId then
+			firstTabId = tabId
+		end
 		window._selected = tabId
 		lastSelectedTabId = tabId
 	end
+	selectTabRef = selectTab
 
 	local function selectSettings()
 		closeActiveDropdown()
+		inspectorHost.close()
+		railTooltip.hide()
 		for _, tabInfo in pairs(window._tabs) do
 			tabInfo.setSelected(false)
 		end
@@ -6589,7 +7647,7 @@ function SempatLibrary:CreateWindow(settings)
 			return windowScale
 		end,
 		setWindowScale = function(value)
-			windowScale = math.clamp(math.floor(tonumber(value) or defaultWindowScale), MIN_WINDOW_SCALE, MAX_WINDOW_SCALE)
+			windowScale = math.clamp(math.floor(tonumber(value) or defaultWindowScale), WIN_BOUNDS.minScale, WIN_BOUNDS.maxScale)
 			applyWindowScale(windowScale)
 			persistUiSettings()
 		end,
@@ -6663,6 +7721,11 @@ function SempatLibrary:CreateWindow(settings)
 		destroyed = false,
 		pages = pages,
 		tabScroll = tabScroll,
+		railTooltip = railTooltip,
+		inspectorHost = inspectorHost,
+		isCompactLayout = function()
+			return isCompactLayout
+		end,
 		accentScrollbars = accentScrollbars,
 		accentIndicators = accentIndicators,
 		pageTitle = pageTitle,
