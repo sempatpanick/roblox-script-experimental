@@ -659,6 +659,7 @@ local function createMainTab()
 
     local autoShoot = {
         enabled = false,
+        onlyOnScope = false,
         range = 400,
         loopBound = false,
         suppressRecoil = false,
@@ -1848,6 +1849,27 @@ local function createMainTab()
         end
     end
 
+    local function isPlayerOnScope(camService, weaponState)
+        if weaponState and weaponState.ads == true then
+            return true
+        end
+        if camService then
+            if type(camService.isADS) == "function" then
+                local okAds, isAds = pcall(camService.isADS)
+                if okAds and isAds == true then
+                    return true
+                end
+            end
+            if type(camService.getMode) == "function" then
+                local okMode, mode = pcall(camService.getMode)
+                if okMode and mode == "ADS" then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
     local function stepAimbotPre()
         pendingFallbackTargetPos = nil
 
@@ -1868,7 +1890,7 @@ local function createMainTab()
         if autoShoot.enabled then
             if canRunAutoShootNow(localCharacter, camService) then
                 local weaponState, weaponStats = getAutoShootReadyWeapon(localCharacter)
-                if weaponState and weaponStats then
+                if weaponState and weaponStats and (not autoShoot.onlyOnScope or isPlayerOnScope(camService, weaponState)) then
                     local camPos, currentLook = getAimCameraRay(camService, camera)
                     local autoModel, autoPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService, autoShoot.range)
                     if autoModel and autoPos then
@@ -2263,6 +2285,19 @@ local function createMainTab()
         Callback = function()
             if autoShootToggle and type(autoShootToggle.Set) == "function" then
                 autoShootToggle:Set(not autoShoot.enabled)
+            end
+        end,
+    })
+
+    MainTab:CreateToggle({
+        Name = "Auto Shoot Only On Scope",
+        Content = "Only activate Auto Shoot while aiming down sights (ADS / Scope)",
+        Flag = "dropzone_autoshoot_only_on_scope",
+        CurrentValue = autoShoot.onlyOnScope,
+        Callback = function(enabled)
+            autoShoot.onlyOnScope = enabled == true
+            if autoShoot.onlyOnScope and not isPlayerOnScope(resolveCameraClientService(), nil) then
+                releaseAutoShootTrigger()
             end
         end,
     })
