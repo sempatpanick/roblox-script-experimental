@@ -384,7 +384,7 @@ local RAIL = {
 	gap = 10,
 	compactDockHeight = 52,
 	compactBreakpoint = 440,
-	inspectorBreakpoint = 460,
+	inspectorBreakpoint = 640,
 	iconButtonSize = 38,
 	compactLogoSize = 26,
 }
@@ -2234,7 +2234,12 @@ local function buildToggle(contentParent, props, scrollFrame)
 			initialDesc = resSum
 		end
 	end
-	local card, titleLabel, descLabel, right = createElementCard(contentParent, props.Name or props.Title, initialDesc)
+	local card, titleLabel, descLabel, right = createElementCard(
+		contentParent,
+		props.Name or props.Title,
+		initialDesc,
+		keybindConfig and 106 or 52
+	)
 	local value = props.CurrentValue == true or props.Value == true
 	local trackParent = right
 	local keyButton
@@ -5057,16 +5062,15 @@ end
 local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLayoutChanged)
 	local inspectorFrame = new("Frame", {
 		Name = "InspectorHost",
-		BackgroundColor3 = THEME.window,
+		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Position = UDim2.new(1, 0, 0, 0),
-		Size = UDim2.new(0.56, 0, 1, 0),
+		Size = UDim2.new(0.5, 0, 1, 0),
 		ClipsDescendants = true,
 		Visible = false,
 		ZIndex = 24,
 		Parent = pagesContainer,
 	})
-	registerThemeTarget(inspectorFrame, "window")
 
 	local leftBorder = new("Frame", {
 		Name = "LeftBorder",
@@ -5082,25 +5086,25 @@ local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLay
 	local activePanel = nil
 	local escapeConn = nil
 
-	local function isNarrowMode()
-		return pagesContainer.AbsoluteSize.X < RAIL.inspectorBreakpoint
-	end
-
 	local function getTargetBounds()
-		if isNarrowMode() then
-			return UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), true
+		local pagesW = math.floor(pagesContainer.AbsoluteSize.X)
+		if pagesW < RAIL.inspectorBreakpoint then
+			return UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), true, 0
 		end
-		return UDim2.new(0.56, 0, 1, 0), UDim2.new(0.44, 0, 0, 0), false
+		local inspectorW = math.clamp(math.floor(pagesW * 0.50), 316, 420)
+		local leftW = math.max(280, pagesW - inspectorW)
+		inspectorW = pagesW - leftW
+		return UDim2.new(0, inspectorW, 1, 0), UDim2.new(0, leftW, 0, 0), false, leftW
 	end
 
 	local function syncInspectorBounds(animate)
 		if not activePanel then
 			if type(onLayoutChanged) == "function" then
-				onLayoutChanged(false, false)
+				onLayoutChanged(false, false, nil)
 			end
 			return
 		end
-		local targetSize, targetPos, narrow = getTargetBounds()
+		local targetSize, targetPos, narrow, leftW = getTargetBounds()
 		leftBorder.Visible = not narrow
 		inspectorFrame.Size = targetSize
 		if activePanel._setNarrowMode then
@@ -5115,7 +5119,7 @@ local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLay
 			inspectorFrame.Position = targetPos
 		end
 		if type(onLayoutChanged) == "function" then
-			onLayoutChanged(true, narrow)
+			onLayoutChanged(true, narrow, leftW)
 		end
 	end
 
@@ -5136,7 +5140,7 @@ local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLay
 			escapeConn = nil
 		end
 		if type(onLayoutChanged) == "function" then
-			onLayoutChanged(false, false)
+			onLayoutChanged(false, false, nil)
 		end
 		return true
 	end
@@ -5253,7 +5257,7 @@ local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLay
 			BorderSizePixel = 0,
 			Position = UDim2.new(0, 0, 0, 44),
 			Size = UDim2.new(1, 0, 0, 38),
-			ScrollBarThickness = 2,
+			ScrollBarThickness = 0,
 			ScrollBarImageColor3 = appliedAccentColor,
 			ScrollingDirection = Enum.ScrollingDirection.X,
 			HorizontalScrollBarInset = Enum.ScrollBarInset.None,
@@ -5271,9 +5275,16 @@ local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLay
 			Padding = UDim.new(0, 6),
 			Parent = groupBar,
 		})
-		connectSignal(groupBarLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+		local function syncGroupBarOverflow()
+			if not groupBar.Parent then
+				return
+			end
 			scheduleCanvasUpdate(groupBar)
-		end)
+			local overflows = (groupBarLayout.AbsoluteContentSize.X + 24) > (groupBar.AbsoluteSize.X + 2)
+			groupBar.ScrollBarThickness = overflows and 2 or 0
+		end
+		connectSignal(groupBarLayout:GetPropertyChangedSignal("AbsoluteContentSize"), syncGroupBarOverflow)
+		connectSignal(groupBar:GetPropertyChangedSignal("AbsoluteSize"), syncGroupBarOverflow)
 
 		local bodyHolder = new("Frame", {
 			Name = "BodyHolder",
@@ -5419,7 +5430,7 @@ local function createWindowInspectorHost(pagesContainer, accentScrollbars, onLay
 			if not selectedGroupName then
 				selectGroup(nameStr)
 			end
-			scheduleCanvasUpdate(groupBar)
+			task.defer(syncGroupBarOverflow)
 			return groupApi
 		end
 		panel.Group = panel.CreateGroup
@@ -7500,11 +7511,21 @@ function SempatLibrary:CreateWindow(settings)
 		ConfigManager = nil,
 	}
 
-	local inspectorHost = createWindowInspectorHost(pages, accentScrollbars, function(isOpen, isNarrow)
-		local targetScaleX = (isOpen and not isNarrow) and 0.44 or 1
-		for _, tabInfo in pairs(window._tabs) do
+	local inspectorHost = createWindowInspectorHost(pages, accentScrollbars, function(isOpen, isNarrow, leftWidthPx)
+		for id, tabInfo in pairs(window._tabs) do
 			if tabInfo.scroll and tabInfo.scroll.Parent then
-				tabInfo.scroll.Size = UDim2.new(targetScaleX, 0, 1, 0)
+				if isOpen and isNarrow then
+					tabInfo.scroll.Visible = false
+					tabInfo.scroll.Size = UDim2.fromScale(1, 1)
+				elseif isOpen and not isNarrow and type(leftWidthPx) == "number" and leftWidthPx > 0 then
+					tabInfo.scroll.Visible = (id == window._selected)
+					tabInfo.scroll.Size = UDim2.new(0, leftWidthPx, 1, 0)
+					scheduleCanvasUpdate(tabInfo.scroll)
+				else
+					tabInfo.scroll.Visible = (id == window._selected)
+					tabInfo.scroll.Size = UDim2.fromScale(1, 1)
+					scheduleCanvasUpdate(tabInfo.scroll)
+				end
 			end
 		end
 	end)

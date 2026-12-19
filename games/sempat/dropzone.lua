@@ -675,6 +675,10 @@ local function createMainTab()
         lastVehicleTry = 0,
         weaponStateTable = nil,
         lastWeaponStateTry = 0,
+        viewmodelService = nil,
+        lastViewmodelTry = 0,
+        scopeEnteredAt = nil,
+        scopeWeaponSig = nil,
         hookedCam = nil,
         hookedVehicle = nil,
     }
@@ -1849,6 +1853,53 @@ local function createMainTab()
         end
     end
 
+    local function resolveViewmodelClientService()
+        if autoShoot.viewmodelService ~= nil then
+            return autoShoot.viewmodelService
+        end
+        local now = os.clock()
+        if now - autoShoot.lastViewmodelTry < 1 then
+            return nil
+        end
+        autoShoot.lastViewmodelTry = now
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local presentation = systems and systems:FindFirstChild("Presentation")
+        local vmSystem = presentation and presentation:FindFirstChild("ViewmodelSystem")
+        local pkg = vmSystem and vmSystem:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("ViewmodelClientService")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" and type(mod.getAdsRaw) == "function" then
+                autoShoot.viewmodelService = mod
+                return autoShoot.viewmodelService
+            end
+        end
+        return nil
+    end
+
+    local function resetAutoShootScopeTracking()
+        autoShoot.scopeEnteredAt = nil
+        autoShoot.scopeWeaponSig = nil
+    end
+
+    local function resolveWeaponScopeDelay(camService, weaponStats)
+        local adsTime = tonumber(weaponStats and weaponStats.adsTime)
+        if not adsTime or adsTime <= 0 then
+            if camService and type(camService.getAdsView) == "function" then
+                local okView, _, viewTime = pcall(camService.getAdsView)
+                if okView and type(viewTime) == "number" and viewTime > 0 then
+                    adsTime = viewTime
+                end
+            end
+        end
+        if not adsTime or adsTime <= 0 then
+            adsTime = 0.25
+        end
+        return adsTime
+    end
+
     local function isPlayerOnScope(camService, weaponState)
         if weaponState and weaponState.ads == true then
             return true
@@ -1870,11 +1921,47 @@ local function createMainTab()
         return false
     end
 
+    local function evaluateScopeReadiness(camService, weaponState, weaponStats)
+        if not isPlayerOnScope(camService, weaponState) then
+            resetAutoShootScopeTracking()
+            return false, false
+        end
+
+        local now = os.clock()
+        local adsDelay = resolveWeaponScopeDelay(camService, weaponStats)
+        local weaponSig = tostring(weaponStats and weaponStats.id or "") .. "|" .. tostring(adsDelay)
+        if autoShoot.scopeEnteredAt == nil or autoShoot.scopeWeaponSig ~= weaponSig then
+            autoShoot.scopeEnteredAt = now
+            autoShoot.scopeWeaponSig = weaponSig
+        end
+
+        local elapsed = now - autoShoot.scopeEnteredAt
+        local eyeReady = true
+        if camService and type(camService.getEyeAlpha) == "function" then
+            local okEye, eyeAlpha = pcall(camService.getEyeAlpha)
+            if okEye and type(eyeAlpha) == "number" and eyeAlpha < 0.99 and elapsed < 0.16 then
+                eyeReady = false
+            end
+        end
+
+        local vmReady = false
+        local vmService = resolveViewmodelClientService()
+        if vmService then
+            local okRaw, adsRaw = pcall(vmService.getAdsRaw)
+            if okRaw and type(adsRaw) == "number" and adsRaw >= 0.999 then
+                vmReady = true
+            end
+        end
+
+        return true, eyeReady and (vmReady or elapsed >= adsDelay)
+    end
+
     local function stepAimbotPre()
         pendingFallbackTargetPos = nil
 
         local camera = Workspace.CurrentCamera
         if not camera then
+            resetAutoShootScopeTracking()
             releaseAutoShootTrigger()
             lockedTargetModel = nil
             aimHumanizer:reset(true)
@@ -1890,39 +1977,55 @@ local function createMainTab()
         if autoShoot.enabled then
             if canRunAutoShootNow(localCharacter, camService) then
                 local weaponState, weaponStats = getAutoShootReadyWeapon(localCharacter)
-                if weaponState and weaponStats and (not autoShoot.onlyOnScope or isPlayerOnScope(camService, weaponState)) then
-                    local camPos, currentLook = getAimCameraRay(camService, camera)
-                    local autoModel, autoPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService, autoShoot.range)
-                    if autoModel and autoPos then
-                        local swayedTargetPos = aimHumanizer:applyMicroSway(camPos, autoPos)
-                        local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, swayedTargetPos, autoModel)
-                        if aimDir then
-                            local steeredDir = aimHumanizer:steerDirection(currentLook, aimDir)
-                            if steeredDir then
-                                applyAimDirection(camService, camPos, steeredDir, compensatedTargetPos)
-                            end
+                if weaponState and weaponStats then
+                    local scopeAllowed = true
+                    local scopeReady = true
+                    if autoShoot.onlyOnScope then
+                        scopeAllowed, scopeReady = evaluateScopeReadiness(camService, weaponState, weaponStats)
+                    else
+                        resetAutoShootScopeTracking()
+                    end
 
-                            -- Wait until smooth/turn-limited steering is aligned before pulling the trigger;
-                            -- steeredDir == nil means already inside deadzone (dead-on target).
-                            local effectiveDir = steeredDir or currentLook
-                            local angleDeg = math.deg(math.acos(math.clamp(effectiveDir.Unit:Dot(aimDir.Unit), -1, 1)))
-                            local fireThresholdDeg = math.max((tonumber(aimHumanizer.config.deadzoneDeg) or 0) + 1.5, 2.5)
-                            if angleDeg <= fireThresholdDeg then
-                                ensureNoRecoilHooks(camService)
-                                autoShoot.suppressRecoil = true
-                                suppressWeaponBloomAndRecoil(resolveWeaponClientService())
-                                autoShoot.firePending = true
-                                autoShoot.pendingState = weaponState
-                                autoShoot.pendingStats = weaponStats
-                            else
-                                releaseAutoShootTrigger()
+                    if scopeAllowed then
+                        local camPos, currentLook = getAimCameraRay(camService, camera)
+                        local autoModel, autoPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService, autoShoot.range)
+                        if autoModel and autoPos then
+                            local swayedTargetPos = aimHumanizer:applyMicroSway(camPos, autoPos)
+                            local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, swayedTargetPos, autoModel)
+                            if aimDir then
+                                local steeredDir = aimHumanizer:steerDirection(currentLook, aimDir)
+                                if steeredDir then
+                                    applyAimDirection(camService, camPos, steeredDir, compensatedTargetPos)
+                                end
+
+                                -- Wait until smooth/turn-limited steering is aligned AND (when Only On Scope
+                                -- is enabled) the current weapon's scoping animation finishes before firing.
+                                local effectiveDir = steeredDir or currentLook
+                                local angleDeg = math.deg(math.acos(math.clamp(effectiveDir.Unit:Dot(aimDir.Unit), -1, 1)))
+                                local fireThresholdDeg = math.max((tonumber(aimHumanizer.config.deadzoneDeg) or 0) + 1.5, 2.5)
+                                if angleDeg <= fireThresholdDeg and scopeReady then
+                                    ensureNoRecoilHooks(camService)
+                                    autoShoot.suppressRecoil = true
+                                    suppressWeaponBloomAndRecoil(resolveWeaponClientService())
+                                    autoShoot.firePending = true
+                                    autoShoot.pendingState = weaponState
+                                    autoShoot.pendingStats = weaponStats
+                                else
+                                    releaseAutoShootTrigger()
+                                end
+                                return
                             end
-                            return
                         end
                     end
+                else
+                    resetAutoShootScopeTracking()
                 end
+            else
+                resetAutoShootScopeTracking()
             end
             releaseAutoShootTrigger()
+        else
+            resetAutoShootScopeTracking()
         end
 
         if not canRunAimbotNow(localCharacter, camService) then
@@ -2010,10 +2113,27 @@ local function createMainTab()
         end
     end
 
-    MainTab:CreateSection("Aimbot")
+    MainTab:CreateSection("Combat")
 
-    MainTab:CreateToggle({
+    local aimbotToggle
+    local function formatAimbotSummary()
+        return string.format(
+            "%s · %s · Smooth %s · FOV %dpx",
+            tostring(aimbotTargetPart),
+            tostring(aimbotTargetPriority),
+            tostring(aimHumanizer.config.smoothness),
+            math.floor(aimbotFovRadius + 0.5)
+        )
+    end
+    local function refreshAimbotSummary()
+        if aimbotToggle and aimbotToggle.SetSummary then
+            aimbotToggle:SetSummary(formatAimbotSummary())
+        end
+    end
+
+    aimbotToggle = MainTab:CreateToggle({
         Name = "Aimbot",
+        Summary = formatAimbotSummary(),
         Flag = "dropzone_aimbot_enabled",
         CurrentValue = false,
         Keybind = "T",
@@ -2041,7 +2161,17 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateDropdown({
+    local aimbotPanel = aimbotToggle and aimbotToggle.CreateConfigPanel and aimbotToggle:CreateConfigPanel({
+        Title = "Aimbot Settings",
+        Tooltip = "Configure Aimbot",
+    }) or nil
+
+    local targetingTarget = aimbotPanel and aimbotPanel:CreateGroup("Targeting") or MainTab
+    local ballisticsTarget = aimbotPanel and aimbotPanel:CreateGroup("Ballistics") or MainTab
+    local humanizerTarget = aimbotPanel and aimbotPanel:CreateGroup("Humanizer") or MainTab
+    local fovTarget = aimbotPanel and aimbotPanel:CreateGroup("FOV") or MainTab
+
+    targetingTarget:CreateDropdown({
         Name = "Target",
         Flag = "dropzone_aimbot_target",
         Options = AIMBOT_TARGET_OPTIONS,
@@ -2051,11 +2181,12 @@ local function createMainTab()
             local picked = dropdownFirst(value)
             if type(picked) == "string" and #picked > 0 then
                 aimbotTargetPart = picked
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateDropdown({
+    targetingTarget:CreateDropdown({
         Name = "Target Priority",
         Flag = "dropzone_aimbot_priority",
         Options = AIMBOT_PRIORITY_OPTIONS,
@@ -2066,11 +2197,12 @@ local function createMainTab()
             if type(picked) == "string" and #picked > 0 then
                 aimbotTargetPriority = picked
                 lockedTargetModel = nil
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateToggle({
+    targetingTarget:CreateToggle({
         Name = "Ignore Behind Objects",
         Flag = "dropzone_aimbot_wall_check",
         CurrentValue = aimbotWallCheck,
@@ -2082,7 +2214,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
+    ballisticsTarget:CreateToggle({
         Name = "Bullet Drop Compensation",
         Flag = "dropzone_aimbot_bullet_drop",
         CurrentValue = aimbotBulletDrop,
@@ -2091,7 +2223,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
+    ballisticsTarget:CreateToggle({
         Name = "Movement Prediction",
         Flag = "dropzone_aimbot_move_prediction",
         CurrentValue = aimbotMovePrediction,
@@ -2103,7 +2235,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    ballisticsTarget:CreateSlider({
         Name = "Prediction Scale",
         Flag = "dropzone_aimbot_prediction_scale",
         Range = { 0.1, 2 },
@@ -2118,7 +2250,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Aim Smoothness",
         Flag = "dropzone_aimbot_smoothness",
         Range = { 0, 10 },
@@ -2129,11 +2261,12 @@ local function createMainTab()
             local parsed = parseSliderNumber(value)
             if parsed then
                 aimHumanizer.config.smoothness = math.clamp(parsed, 0, 10)
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Max Turn Speed",
         Flag = "dropzone_aimbot_max_turn_speed",
         Range = { 60, 1000 },
@@ -2148,7 +2281,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Target Switch Delay",
         Flag = "dropzone_aimbot_switch_delay",
         Range = { 0, 500 },
@@ -2163,7 +2296,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Aim Micro-Sway",
         Flag = "dropzone_aimbot_micro_sway",
         Range = { 0, 1 },
@@ -2178,7 +2311,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Aim Deadzone",
         Flag = "dropzone_aimbot_deadzone",
         Range = { 0, 2 },
@@ -2193,7 +2326,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    fovTarget:CreateSlider({
         Name = "FOV Radius",
         Flag = "dropzone_aimbot_fov_radius",
         Range = { 20, 500 },
@@ -2205,11 +2338,12 @@ local function createMainTab()
             if parsed then
                 aimbotFovRadius = math.clamp(parsed, 20, 500)
                 updateFovCircleVisuals()
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateSlider({
+    fovTarget:CreateSlider({
         Name = "FOV Transparency",
         Flag = "dropzone_aimbot_fov_transparency",
         Range = { 0, 1 },
@@ -2225,7 +2359,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    fovTarget:CreateSlider({
         Name = "FOV Line Width",
         Flag = "dropzone_aimbot_fov_line_width",
         Range = { 1, 10 },
@@ -2241,11 +2375,20 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSection("Auto Shoot (Aimbot)")
+    local autoShootToggle
+    local function formatAutoShootSummary()
+        local scopeLabel = autoShoot.onlyOnScope and "Only on scope" or "Hip & ADS"
+        return string.format("No recoil · %s · %d st", scopeLabel, math.floor(autoShoot.range + 0.5))
+    end
+    local function refreshAutoShootSummary()
+        if autoShootToggle and autoShootToggle.SetSummary then
+            autoShootToggle:SetSummary(formatAutoShootSummary())
+        end
+    end
 
-    MainTab:CreateToggle({
+    autoShootToggle = MainTab:CreateToggle({
         Name = "Auto Shoot with Aimbot",
-        Content = "Auto-aims & shoots enemies inside FOV with no recoil (uses all Aimbot, Humanizer & FOV settings)",
+        Summary = formatAutoShootSummary(),
         Flag = "dropzone_autoshoot_enabled",
         CurrentValue = false,
         Keybind = "Y",
@@ -2269,9 +2412,14 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
+    local autoShootTarget = autoShootToggle and autoShootToggle.CreateConfigPanel and autoShootToggle:CreateConfigPanel({
+        Title = "Auto Shoot Settings",
+        Tooltip = "Configure Auto Shoot",
+    }) or MainTab
+
+    autoShootTarget:CreateToggle({
         Name = "Auto Shoot Only On Scope",
-        Content = "Only activate Auto Shoot while aiming down sights (ADS / Scope)",
+        Content = "Only fire Auto Shoot after the current weapon finishes its ADS / scoping animation",
         Flag = "dropzone_autoshoot_only_on_scope",
         CurrentValue = autoShoot.onlyOnScope,
         Keybind = "U",
@@ -2279,17 +2427,21 @@ local function createMainTab()
         IgnoreGameProcessed = true,
         Callback = function(enabled)
             autoShoot.onlyOnScope = enabled == true
-            if autoShoot.onlyOnScope and not isPlayerOnScope(resolveCameraClientService(), nil) then
+            if not autoShoot.onlyOnScope then
+                resetAutoShootScopeTracking()
+            elseif not isPlayerOnScope(resolveCameraClientService(), nil) then
+                resetAutoShootScopeTracking()
                 releaseAutoShootTrigger()
             end
+            refreshAutoShootSummary()
             mountNotify({
                 Title = "Auto Shoot Only On Scope",
-                Content = autoShoot.onlyOnScope and "Enabled (ADS / Scope only)" or "Disabled",
+                Content = autoShoot.onlyOnScope and "Enabled (waits for weapon ADS / scope animation)" or "Disabled",
             })
         end,
     })
 
-    MainTab:CreateSlider({
+    autoShootTarget:CreateSlider({
         Name = "Auto Shoot Range",
         Content = "Max distance to auto-acquire and shoot nearby enemies",
         Flag = "dropzone_autoshoot_range",
@@ -2301,6 +2453,7 @@ local function createMainTab()
             local parsed = parseSliderNumber(value)
             if parsed then
                 autoShoot.range = math.clamp(parsed, 50, 2800)
+                refreshAutoShootSummary()
             end
         end,
     })
