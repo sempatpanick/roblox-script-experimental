@@ -7512,17 +7512,17 @@ function SempatLibrary:CreateWindow(settings)
 	}
 
 	local inspectorHost = createWindowInspectorHost(pages, accentScrollbars, function(isOpen, isNarrow, leftWidthPx)
-		for id, tabInfo in pairs(window._tabs) do
+		for _, tabInfo in pairs(window._tabs) do
 			if tabInfo.scroll and tabInfo.scroll.Parent then
 				if isOpen and isNarrow then
 					tabInfo.scroll.Visible = false
 					tabInfo.scroll.Size = UDim2.fromScale(1, 1)
 				elseif isOpen and not isNarrow and type(leftWidthPx) == "number" and leftWidthPx > 0 then
-					tabInfo.scroll.Visible = (id == window._selected)
+					tabInfo.scroll.Visible = true
 					tabInfo.scroll.Size = UDim2.new(0, leftWidthPx, 1, 0)
 					scheduleCanvasUpdate(tabInfo.scroll)
 				else
-					tabInfo.scroll.Visible = (id == window._selected)
+					tabInfo.scroll.Visible = true
 					tabInfo.scroll.Size = UDim2.fromScale(1, 1)
 					scheduleCanvasUpdate(tabInfo.scroll)
 				end
