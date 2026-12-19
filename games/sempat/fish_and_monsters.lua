@@ -1609,48 +1609,19 @@ do
 
     MainTab:CreateSection("Automation")
 
-    MainTab:CreateInput({
-        Name = "Confirm Cast Delay (seconds)",
-        PlaceholderText = "Wait after ThrowFloater before ConfirmFloatingCast",
-        Flag = "fm_confirm_cast_delay",
-        CurrentValue = tostring(confirmCastDelaySec),
-        Callback = function(value)
-            confirmCastDelaySec = math.max(0.15, tonumber(value) or 1)
-        end,
-    })
+    local instantCatchToggle
+    local function formatInstantCatchSummary()
+        return string.format("Loop %.1fs · %d taps", tonumber(castCooldownSec) or 2.5, tonumber(instantTapCount) or 35)
+    end
+    local function refreshInstantCatchSummary()
+        if instantCatchToggle and instantCatchToggle.SetSummary then
+            instantCatchToggle:SetSummary(formatInstantCatchSummary())
+        end
+    end
 
-    MainTab:CreateInput({
-        Name = "Instant Loop Delay (seconds)",
-        PlaceholderText = "Delay between instant catch cycles",
-        Flag = "fm_cast_cooldown",
-        CurrentValue = tostring(castCooldownSec),
-        Callback = function(value)
-            castCooldownSec = math.max(0.2, tonumber(value) or 2.5)
-        end,
-    })
-
-    MainTab:CreateInput({
-        Name = "Instant Tap Delay (seconds)",
-        PlaceholderText = "Delay between pull taps",
-        Flag = "fm_instant_tap_delay",
-        CurrentValue = tostring(instantTapDelaySec),
-        Callback = function(value)
-            instantTapDelaySec = math.max(0.01, tonumber(value) or 0.03)
-        end,
-    })
-
-    MainTab:CreateInput({
-        Name = "Instant Tap Count",
-        PlaceholderText = "How many taps to finish a catch",
-        Flag = "fm_instant_tap_count",
-        CurrentValue = tostring(instantTapCount),
-        Callback = function(value)
-            instantTapCount = math.max(5, math.floor(tonumber(value) or 35))
-        end,
-    })
-
-    MainTab:CreateToggle({
+    instantCatchToggle = MainTab:CreateToggle({
         Name = "Instant Catch",
+        Summary = formatInstantCatchSummary(),
         Flag = "fm_instant_catch",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1666,7 +1637,7 @@ do
                 return
             end
 
-            -- Stop AFK mode if it was on — instant catch bypasses it.
+            -- Stop AFK mode if it was on: instant catch bypasses it.
             pcall(setGameAfkMode, false)
 
             instantCatchLoopId += 1
@@ -1674,7 +1645,7 @@ do
             setStatus("Instant Catch started")
             mountNotify({
                 Title = "Instant Catch",
-                Content = "Bypassing AFK — cast + instant pull",
+                Content = "Bypassing AFK: cast + instant pull",
             })
 
             task.spawn(function()
@@ -1695,6 +1666,53 @@ do
                     end
                 end
             end)
+        end,
+    })
+
+    local instantCatchPanel = instantCatchToggle and instantCatchToggle.CreateConfigPanel and instantCatchToggle:CreateConfigPanel({
+        Title = "Instant Catch Settings",
+        Tooltip = "Configure Instant Catch",
+    }) or MainTab
+
+    instantCatchPanel:CreateInput({
+        Name = "Confirm Cast Delay (seconds)",
+        PlaceholderText = "Wait after ThrowFloater before ConfirmFloatingCast",
+        Flag = "fm_confirm_cast_delay",
+        CurrentValue = tostring(confirmCastDelaySec),
+        Callback = function(value)
+            confirmCastDelaySec = math.max(0.15, tonumber(value) or 1)
+        end,
+    })
+
+    instantCatchPanel:CreateInput({
+        Name = "Instant Loop Delay (seconds)",
+        PlaceholderText = "Delay between instant catch cycles",
+        Flag = "fm_cast_cooldown",
+        CurrentValue = tostring(castCooldownSec),
+        Callback = function(value)
+            castCooldownSec = math.max(0.2, tonumber(value) or 2.5)
+            refreshInstantCatchSummary()
+        end,
+    })
+
+    instantCatchPanel:CreateInput({
+        Name = "Instant Tap Delay (seconds)",
+        PlaceholderText = "Delay between pull taps",
+        Flag = "fm_instant_tap_delay",
+        CurrentValue = tostring(instantTapDelaySec),
+        Callback = function(value)
+            instantTapDelaySec = math.max(0.01, tonumber(value) or 0.03)
+        end,
+    })
+
+    instantCatchPanel:CreateInput({
+        Name = "Instant Tap Count",
+        PlaceholderText = "How many taps to finish a catch",
+        Flag = "fm_instant_tap_count",
+        CurrentValue = tostring(instantTapCount),
+        Callback = function(value)
+            instantTapCount = math.max(5, math.floor(tonumber(value) or 35))
+            refreshInstantCatchSummary()
         end,
     })
 
@@ -2001,38 +2019,7 @@ do
         end,
     })
 
-    SellTab:CreateDropdown({
-        Name = "Max Sell Rarity",
-        Options = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret", "Monster" },
-        CurrentOption = { "Legendary" },
-        Flag = "fm_max_sell_rarity",
-        Callback = function(option)
-            maxSellRarity = rayfieldDropdownFirst(option) or "Legendary"
-            refreshInventoryParagraph()
-        end,
-    })
-
-    SellTab:CreateToggle({
-        Name = "Skip Favorites",
-        Flag = "fm_skip_favorites",
-        CurrentValue = true,
-        Callback = function(enabled)
-            skipFavorites = enabled == true
-            refreshInventoryParagraph()
-        end,
-    })
-
     SellTab:CreateSection("Sell")
-
-    SellTab:CreateInput({
-        Name = "Auto Sell Delay (seconds)",
-        PlaceholderText = "Seconds between auto sells",
-        Flag = "fm_auto_sell_delay",
-        CurrentValue = tostring(autoSellDelaySec),
-        Callback = function(value)
-            autoSellDelaySec = math.max(0.5, tonumber(value) or 3)
-        end,
-    })
 
     SellTab:CreateButton({
         Name = "Sell Now",
@@ -2046,8 +2033,19 @@ do
         end,
     })
 
-    SellTab:CreateToggle({
+    local autoSellToggle
+    local function formatAutoSellSummary()
+        return string.format("<= %s · %.1fs%s", tostring(maxSellRarity), tonumber(autoSellDelaySec) or 3, skipFavorites and " · Skip fav" or "")
+    end
+    local function refreshAutoSellSummary()
+        if autoSellToggle and autoSellToggle.SetSummary then
+            autoSellToggle:SetSummary(formatAutoSellSummary())
+        end
+    end
+
+    autoSellToggle = SellTab:CreateToggle({
         Name = "Auto Sell",
+        Summary = formatAutoSellSummary(),
         Flag = "fm_auto_sell",
         CurrentValue = false,
         Callback = function(enabled)
@@ -2064,6 +2062,45 @@ do
                     task.wait(math.max(0.5, autoSellDelaySec))
                 end
             end)
+        end,
+    })
+
+    local autoSellPanel = autoSellToggle and autoSellToggle.CreateConfigPanel and autoSellToggle:CreateConfigPanel({
+        Title = "Auto Sell Settings",
+        Tooltip = "Configure Auto Sell",
+    }) or SellTab
+
+    autoSellPanel:CreateDropdown({
+        Name = "Max Sell Rarity",
+        Options = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret", "Monster" },
+        CurrentOption = { "Legendary" },
+        Flag = "fm_max_sell_rarity",
+        Callback = function(option)
+            maxSellRarity = rayfieldDropdownFirst(option) or "Legendary"
+            refreshInventoryParagraph()
+            refreshAutoSellSummary()
+        end,
+    })
+
+    autoSellPanel:CreateToggle({
+        Name = "Skip Favorites",
+        Flag = "fm_skip_favorites",
+        CurrentValue = true,
+        Callback = function(enabled)
+            skipFavorites = enabled == true
+            refreshInventoryParagraph()
+            refreshAutoSellSummary()
+        end,
+    })
+
+    autoSellPanel:CreateInput({
+        Name = "Auto Sell Delay (seconds)",
+        PlaceholderText = "Seconds between auto sells",
+        Flag = "fm_auto_sell_delay",
+        CurrentValue = tostring(autoSellDelaySec),
+        Callback = function(value)
+            autoSellDelaySec = math.max(0.5, tonumber(value) or 3)
+            refreshAutoSellSummary()
         end,
     })
 

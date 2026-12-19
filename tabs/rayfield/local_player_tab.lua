@@ -1361,8 +1361,24 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
     }, "espPlayerCharacter"))
-    LocalPlayerTab:CreateToggle(withUiFlag({
+    local espBorderToggle
+    local function formatEspBorderSummary()
+        return string.format(
+            "Visible %s (%.2f) · Border %s",
+            tostring(espStyle.visibleColorName),
+            tonumber(espStyle.fillTransparency) or 0.5,
+            tostring(espStyle.borderColorName)
+        )
+    end
+    local function refreshEspBorderSummary()
+        if espBorderToggle and espBorderToggle.SetSummary then
+            espBorderToggle:SetSummary(formatEspBorderSummary())
+        end
+    end
+
+    espBorderToggle = LocalPlayerTab:CreateToggle(withUiFlag({
         Name = "ESP Player Border & Visible",
+        Summary = formatEspBorderSummary(),
         CurrentValue = false,
         Callback = function(enabled)
             espStyle.borderVisibleEnabled = enabled == true
@@ -1378,7 +1394,13 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             if espAnyEnabled() then espApplyForAllPlayers() end
         end
     }, "espPlayerBorderVisible"))
-    LocalPlayerTab:CreateDropdown(withUiFlag({
+
+    local espBorderPanel = espBorderToggle and espBorderToggle.CreateConfigPanel and espBorderToggle:CreateConfigPanel({
+        Title = "ESP Border & Visible",
+        Tooltip = "Configure ESP Colors",
+    }) or LocalPlayerTab
+
+    espBorderPanel:CreateDropdown(withUiFlag({
         Name = "ESP Visible Color",
         Options = espVisibilityMod.VISIBLE_COLOR_OPTIONS,
         CurrentOption = { espStyle.visibleColorName },
@@ -1386,11 +1408,12 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             local picked = rayfieldDropdownFirst(value)
             if type(picked) == "string" and picked ~= "" then
                 espStyle.visibleColorName = picked
+                refreshEspBorderSummary()
                 if espAnyEnabled() then espApplyForAllPlayers() end
             end
         end
     }, "espVisibleColor"))
-    LocalPlayerTab:CreateSlider(withUiFlag({
+    espBorderPanel:CreateSlider(withUiFlag({
         Name = "ESP Visible Transparency",
         Range = { 0, 1 },
         Increment = 0.05,
@@ -1403,11 +1426,12 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             end
             if parsed then
                 espStyle.fillTransparency = math.clamp(parsed, 0, 1)
+                refreshEspBorderSummary()
                 if espAnyEnabled() then espApplyForAllPlayers() end
             end
         end
     }, "espVisibleTransparency"))
-    LocalPlayerTab:CreateDropdown(withUiFlag({
+    espBorderPanel:CreateDropdown(withUiFlag({
         Name = "ESP Player Border Color",
         Options = espVisibilityMod.BORDER_COLOR_OPTIONS,
         CurrentOption = { espStyle.borderColorName },
@@ -1415,12 +1439,13 @@ local function createLocalPlayerTab(windowRef, notifyFn, options)
             local picked = rayfieldDropdownFirst(value)
             if type(picked) == "string" and picked ~= "" then
                 espStyle.borderColorName = picked
+                refreshEspBorderSummary()
                 if espAnyEnabled() then espApplyForAllPlayers() end
             end
         end
     }, "espBorderColor"))
     if espExtraCfg then
-        LocalPlayerTab:CreateDropdown(withUiFlag({
+        espBorderPanel:CreateDropdown(withUiFlag({
             Name = "ESP Bot Border Color",
             Options = espVisibilityMod.BORDER_COLOR_OPTIONS,
             CurrentOption = { espStyle.botBorderColorName },

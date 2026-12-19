@@ -1194,55 +1194,6 @@ do
         end,
     })
 
-    MainTab:CreateSection("Filters")
-
-    MainTab:CreateDropdown({
-        Name = "List Filter",
-        Flag = "ftc_list_filter",
-        Options = { "Missing", "All", "Found" },
-        CurrentOption = { "Missing" },
-        Callback = function(value)
-            listFilter = rayfieldDropdownFirst(value) or "Missing"
-            refreshChameleonDropdown()
-            if espEnabled then
-                syncEsp()
-            end
-        end,
-    })
-
-    local worldDropdownOptions = { "All" }
-    for _, world in ipairs(WORLD_OPTIONS) do
-        table.insert(worldDropdownOptions, world)
-    end
-
-    MainTab:CreateDropdown({
-        Name = "World Filter",
-        Flag = "ftc_world_filter",
-        Options = worldDropdownOptions,
-        CurrentOption = { "All" },
-        Callback = function(value)
-            worldFilter = rayfieldDropdownFirst(value) or "All"
-            refreshChameleonDropdown()
-            if espEnabled then
-                syncEsp()
-            end
-        end,
-    })
-
-    MainTab:CreateDropdown({
-        Name = "Rarity Filter",
-        Flag = "ftc_rarity_filter",
-        Options = { "All", "Easy", "Normal", "Hard", "Legendary", "Mythic" },
-        CurrentOption = { "All" },
-        Callback = function(value)
-            rarityFilter = rayfieldDropdownFirst(value) or "All"
-            refreshChameleonDropdown()
-            if espEnabled then
-                syncEsp()
-            end
-        end,
-    })
-
     MainTab:CreateSection("Chameleons")
 
     chameleonDropdown = MainTab:CreateDropdown({
@@ -1343,26 +1294,19 @@ do
         end,
     })
 
-    autoCollectDelaySlider = MainTab:CreateSlider({
-        Name = "Auto Collect Delay",
-        Flag = "ftc_auto_collect_delay",
-        Range = { 0.05, 30 },
-        Increment = 0.05,
-        Suffix = "s",
-        CurrentValue = autoCollectDelaySec,
-        Callback = function(value)
-            local parsed = tonumber(value)
-            if not parsed and type(value) == "table" then
-                parsed = tonumber(value[1])
-            end
-            if parsed then
-                autoCollectDelaySec = math.clamp(parsed, 0.05, 30)
-            end
-        end,
-    })
+    local autoCollectToggle
+    local function formatAutoCollectSummary()
+        return string.format("%s · %s · %s · %.2fs", tostring(listFilter), tostring(worldFilter), tostring(rarityFilter), tonumber(autoCollectDelaySec) or 0.5)
+    end
+    local function refreshAutoCollectSummary()
+        if autoCollectToggle and autoCollectToggle.SetSummary then
+            autoCollectToggle:SetSummary(formatAutoCollectSummary())
+        end
+    end
 
-    MainTab:CreateToggle({
+    autoCollectToggle = MainTab:CreateToggle({
         Name = "Auto Collect Filtered",
+        Summary = formatAutoCollectSummary(),
         Flag = "ftc_auto_collect",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1377,6 +1321,80 @@ do
                 runAutoCollectLoop(myToken)
             end)
             mountNotify({ Title = "Auto Collect", Content = "Started" })
+        end,
+    })
+
+    local autoCollectPanel = autoCollectToggle and autoCollectToggle.CreateConfigPanel and autoCollectToggle:CreateConfigPanel({
+        Title = "Filters & Auto Collect",
+        Tooltip = "Configure Filters & Delay",
+    }) or MainTab
+
+    autoCollectPanel:CreateDropdown({
+        Name = "List Filter",
+        Flag = "ftc_list_filter",
+        Options = { "Missing", "All", "Found" },
+        CurrentOption = { "Missing" },
+        Callback = function(value)
+            listFilter = rayfieldDropdownFirst(value) or "Missing"
+            refreshChameleonDropdown()
+            refreshAutoCollectSummary()
+            if espEnabled then
+                syncEsp()
+            end
+        end,
+    })
+
+    local worldDropdownOptions = { "All" }
+    for _, world in ipairs(WORLD_OPTIONS) do
+        table.insert(worldDropdownOptions, world)
+    end
+
+    autoCollectPanel:CreateDropdown({
+        Name = "World Filter",
+        Flag = "ftc_world_filter",
+        Options = worldDropdownOptions,
+        CurrentOption = { "All" },
+        Callback = function(value)
+            worldFilter = rayfieldDropdownFirst(value) or "All"
+            refreshChameleonDropdown()
+            refreshAutoCollectSummary()
+            if espEnabled then
+                syncEsp()
+            end
+        end,
+    })
+
+    autoCollectPanel:CreateDropdown({
+        Name = "Rarity Filter",
+        Flag = "ftc_rarity_filter",
+        Options = { "All", "Easy", "Normal", "Hard", "Legendary", "Mythic" },
+        CurrentOption = { "All" },
+        Callback = function(value)
+            rarityFilter = rayfieldDropdownFirst(value) or "All"
+            refreshChameleonDropdown()
+            refreshAutoCollectSummary()
+            if espEnabled then
+                syncEsp()
+            end
+        end,
+    })
+
+    autoCollectDelaySlider = autoCollectPanel:CreateSlider({
+        Name = "Auto Collect Delay",
+        Flag = "ftc_auto_collect_delay",
+        Range = { 0.05, 30 },
+        Increment = 0.05,
+        Suffix = "s",
+        CurrentValue = autoCollectDelaySec,
+        Callback = function(value)
+            local parsed = tonumber(value)
+            if not parsed and type(value) == "table" then
+                parsed = tonumber(value[1])
+            end
+            if parsed then
+                autoCollectDelaySec = math.clamp(parsed, 0.05, 30)
+                refreshAutoCollectSummary()
+            end
         end,
     })
 

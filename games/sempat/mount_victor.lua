@@ -1128,69 +1128,19 @@ do
         Content = "Total summits: 0\nLast run: —",
     })
 
-    MainTab:CreateDropdown({
-        Name = "Mode",
-        Flag = "victor_auto_summit_mode",
-        Options = { "Teleport" },
-        CurrentOption = { "Teleport" },
-        Callback = function(value)
-            autoSummitMode = rayfieldDropdownFirst(value) or "Teleport"
-        end,
-    })
-
-    summitQtyInput = MainTab:CreateInput({
-        Name = "Qty of summit",
-        Flag = "victor_auto_summit_qty",
-        PlaceholderText = "Empty = unlimited",
-        CurrentValue = "",
-        Callback = function(value)
-            summitQty = value
-        end,
-    })
-
-    local checkpointDelayPopup = Window:CreatePopup({
-        Title = "Checkpoint delays",
-        Content = "Wait after each checkpoint before the next teleport",
-        Height = 400,
-    })
-    checkpointDelayPopup:CreateSection("Delay")
-    for _, entry in ipairs(summitRoute) do
-        checkpointDelayPopup:CreateSlider({
-            Name = entry.label or entry.name,
-            Flag = "victor_auto_summit_delay_" .. tostring(entry.name),
-            Range = { MIN_ROUTE_DELAY_SEC, 50 },
-            Increment = 0.5,
-            Suffix = "s",
-            CurrentValue = getRouteDelaySec(entry),
-            Callback = function(value)
-                entry.delay = math.max(MIN_ROUTE_DELAY_SEC, tonumber(value) or DEFAULT_TELEPORT_DURATION_SEC)
-                refreshIdleStatus()
-            end,
-        })
+    local function formatAutoSummitSummary()
+        local qtyLabel = (type(summitQty) == "string" and summitQty ~= "") and (summitQty .. " runs") or "Unlimited"
+        return string.format("%s · %s · Tween %.1fs", tostring(autoSummitMode), qtyLabel, tonumber(tweenDurationSec) or DEFAULT_TWEEN_DURATION_SEC)
     end
-
-    MainTab:CreateButton({
-        Name = "Checkpoint delays",
-        Callback = function()
-            checkpointDelayPopup:Open()
-        end,
-    })
-
-    MainTab:CreateSlider({
-        Name = "Tween Duration",
-        Flag = "victor_auto_summit_tweenDuration",
-        Range = { 0, 5 },
-        Increment = 0.1,
-        Suffix = "s",
-        CurrentValue = DEFAULT_TWEEN_DURATION_SEC,
-        Callback = function(value)
-            tweenDurationSec = tonumber(value) or DEFAULT_TWEEN_DURATION_SEC
-            refreshIdleStatus()
-        end,
-    })
+    local function refreshAutoSummitSummary()
+        if autoSummitMainToggle and autoSummitMainToggle.SetSummary then
+            autoSummitMainToggle:SetSummary(formatAutoSummitSummary())
+        end
+    end
 
     autoSummitMainToggle = MainTab:CreateToggle({
         Name = "Auto Summit",
+        Summary = formatAutoSummitSummary(),
         Flag = "victor_auto_summit_enabled",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1213,6 +1163,64 @@ do
             end
         end,
     })
+
+    local autoSummitPanel = autoSummitMainToggle and autoSummitMainToggle.CreateConfigPanel and autoSummitMainToggle:CreateConfigPanel({
+        Title = "Auto Summit Settings",
+        Tooltip = "Configure Auto Summit",
+    }) or nil
+    local summitGeneralTarget = autoSummitPanel and autoSummitPanel:CreateGroup("General") or MainTab
+    local summitDelaysTarget = autoSummitPanel and autoSummitPanel:CreateGroup("Delays") or MainTab
+
+    summitGeneralTarget:CreateDropdown({
+        Name = "Mode",
+        Flag = "victor_auto_summit_mode",
+        Options = { "Teleport" },
+        CurrentOption = { "Teleport" },
+        Callback = function(value)
+            autoSummitMode = rayfieldDropdownFirst(value) or "Teleport"
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    summitQtyInput = summitGeneralTarget:CreateInput({
+        Name = "Qty of summit",
+        Flag = "victor_auto_summit_qty",
+        PlaceholderText = "Empty = unlimited",
+        CurrentValue = "",
+        Callback = function(value)
+            summitQty = value
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    summitGeneralTarget:CreateSlider({
+        Name = "Tween Duration",
+        Flag = "victor_auto_summit_tweenDuration",
+        Range = { 0, 5 },
+        Increment = 0.1,
+        Suffix = "s",
+        CurrentValue = DEFAULT_TWEEN_DURATION_SEC,
+        Callback = function(value)
+            tweenDurationSec = tonumber(value) or DEFAULT_TWEEN_DURATION_SEC
+            refreshIdleStatus()
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    for _, entry in ipairs(summitRoute) do
+        summitDelaysTarget:CreateSlider({
+            Name = entry.label or entry.name,
+            Flag = "victor_auto_summit_delay_" .. tostring(entry.name),
+            Range = { MIN_ROUTE_DELAY_SEC, 50 },
+            Increment = 0.5,
+            Suffix = "s",
+            CurrentValue = getRouteDelaySec(entry),
+            Callback = function(value)
+                entry.delay = math.max(MIN_ROUTE_DELAY_SEC, tonumber(value) or DEFAULT_TELEPORT_DURATION_SEC)
+                refreshIdleStatus()
+            end,
+        })
+    end
 
     MainTab:CreateSection("Checkpoint")
 
@@ -1620,38 +1628,11 @@ do
         sendRequestCarryPurgeStaleSelections()
     end
 
-    SendRequestCarryPlayersDropdown = MainTab:CreateDropdown({
-        Name = "To",
-        Flag = "victor_main_send_carry_to",
-        Options = sendRequestCarryDropdownOptions(),
-        CurrentOption = {},
-        MultipleOptions = true,
-        Search = true,
-        Callback = function(selected)
-            if type(selected) == "table" then
-                sendRequestCarrySelected = selected
-            elseif selected then
-                sendRequestCarrySelected = { selected }
-            else
-                sendRequestCarrySelected = {}
-            end
-        end,
-    })
-
-    MainTab:CreateInput({
-        Name = "By Name (additional)",
-        Flag = "victor_main_send_carry_by_name",
-        PlaceholderText = "Display names, e.g. kyazuramoe, FriendName",
-        CurrentValue = "",
-        Callback = function(value)
-            sendRequestCarryAdditionalPlayersText = value or ""
-        end,
-    })
-
     local SendRequestCarryAutoToggle
     local SendRequestCarryAutoNearbyToggle
     SendRequestCarryAutoToggle = MainTab:CreateToggle({
         Name = "Auto Send",
+        Summary = "Configure target players",
         Flag = "victor_main_send_carry_auto",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1685,7 +1666,7 @@ do
                     return sendRequestCarryAutoLoopToken
                 end,
                 sendRequestCarryCollectTargetIds,
-                "No targets — select players and/or add names that match someone in the server"
+                "No targets: select players and/or add names that match someone in the server"
             )
 
             mountNotify({
@@ -1693,6 +1674,39 @@ do
                 Content = "Auto send started",
                 Icon = "check",
             })
+        end,
+    })
+
+    local sendCarryPanel = SendRequestCarryAutoToggle and SendRequestCarryAutoToggle.CreateConfigPanel and SendRequestCarryAutoToggle:CreateConfigPanel({
+        Title = "Auto Carry Settings",
+        Tooltip = "Configure Carry Targets",
+    }) or MainTab
+
+    SendRequestCarryPlayersDropdown = sendCarryPanel:CreateDropdown({
+        Name = "To",
+        Flag = "victor_main_send_carry_to",
+        Options = sendRequestCarryDropdownOptions(),
+        CurrentOption = {},
+        MultipleOptions = true,
+        Search = true,
+        Callback = function(selected)
+            if type(selected) == "table" then
+                sendRequestCarrySelected = selected
+            elseif selected then
+                sendRequestCarrySelected = { selected }
+            else
+                sendRequestCarrySelected = {}
+            end
+        end,
+    })
+
+    sendCarryPanel:CreateInput({
+        Name = "By Name (additional)",
+        Flag = "victor_main_send_carry_by_name",
+        PlaceholderText = "Display names, e.g. kyazuramoe, FriendName",
+        CurrentValue = "",
+        Callback = function(value)
+            sendRequestCarryAdditionalPlayersText = value or ""
         end,
     })
 

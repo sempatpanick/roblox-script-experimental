@@ -1104,8 +1104,19 @@ local function createRecordingTab(windowRef, notifyFn, options)
         Content = "Idle",
     })
 
-    RecordingTab:CreateToggle({
+    local showTrackerToggle
+    local function formatTrackerSummary()
+        return string.format("Sensitivity %.1fx · %.1f studs", tonumber(recordingTrackerSensitivity) or 1, tonumber(recordingTrackerCellSize) or 4)
+    end
+    local function refreshTrackerSummary()
+        if showTrackerToggle and showTrackerToggle.SetSummary then
+            showTrackerToggle:SetSummary(formatTrackerSummary())
+        end
+    end
+
+    showTrackerToggle = RecordingTab:CreateToggle({
         Name = "Show Tracker",
+        Summary = formatTrackerSummary(),
         CurrentValue = false,
         Callback = function(enabled)
             showRecordingTracker = enabled
@@ -1113,7 +1124,12 @@ local function createRecordingTab(windowRef, notifyFn, options)
         end,
     })
 
-    RecordingTab:CreateSlider({
+    local trackerPanel = showTrackerToggle and showTrackerToggle.CreateConfigPanel and showTrackerToggle:CreateConfigPanel({
+        Title = "Tracker Settings",
+        Tooltip = "Configure Route Tracker",
+    }) or RecordingTab
+
+    trackerPanel:CreateSlider({
         Name = "Tracker Overlap Sensitivity",
         Range = { 0, 5 },
         Increment = 0.1,
@@ -1121,13 +1137,14 @@ local function createRecordingTab(windowRef, notifyFn, options)
         CurrentValue = recordingTrackerSensitivity,
         Callback = function(value)
             recordingTrackerSensitivity = tonumber(value) or recordingTrackerSensitivity
+            refreshTrackerSummary()
             if showRecordingTracker then
                 drawRecordingTracker()
             end
         end,
     })
 
-    RecordingTab:CreateSlider({
+    trackerPanel:CreateSlider({
         Name = "Tracker Overlap Detect Distance",
         Range = { 1, 15 },
         Increment = 0.5,
@@ -1135,6 +1152,7 @@ local function createRecordingTab(windowRef, notifyFn, options)
         CurrentValue = recordingTrackerCellSize,
         Callback = function(value)
             recordingTrackerCellSize = tonumber(value) or recordingTrackerCellSize
+            refreshTrackerSummary()
             if showRecordingTracker then
                 drawRecordingTracker()
             end

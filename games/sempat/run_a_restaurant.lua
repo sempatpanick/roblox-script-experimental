@@ -50,8 +50,6 @@ local function mountNotify(opts)
     })
 end
 
-end
-
 -- */  Local Player Tab (module)  /* --
 local LOCAL_PLAYER_TAB_REPO = baseURL .. "/tabs/rayfield/local_player_tab.lua"
 local function loadCreateLocalPlayerTab(repoUrl)
@@ -1212,28 +1210,19 @@ do
     })
 
     FishingTab:CreateSection("Auto Fish")
-    FishingTab:CreateInput({
-        Name = "Cast Delay (s)",
-        CurrentValue = "0.75",
-        Flag = "rar_auto_fish_delay",
-        Callback = function(value)
-            local n = tonumber(type(value) == "table" and value[1] or value)
-            if n and n >= 0.2 then
-                autoFishDelaySec = n
-            end
-        end,
-    })
-    FishingTab:CreateToggle({
-        Name = "Auto Reel",
-        CurrentValue = true,
-        Flag = "rar_auto_reel",
-        Callback = function(value)
-            autoReelEnabled = value == true
-            ensureSessionHook(getGameCtx())
-        end,
-    })
-    FishingTab:CreateToggle({
+    local autoFishToggle
+    local function formatFishSummary()
+        return string.format("Cast %.2fs · %s", tonumber(autoFishDelaySec) or 0.75, autoReelEnabled and "Auto reel" or "Manual reel")
+    end
+    local function refreshFishSummary()
+        if autoFishToggle and autoFishToggle.SetSummary then
+            autoFishToggle:SetSummary(formatFishSummary())
+        end
+    end
+
+    autoFishToggle = FishingTab:CreateToggle({
         Name = "Auto Fish",
+        Summary = formatFishSummary(),
         CurrentValue = false,
         Flag = "rar_auto_fish",
         Callback = function(value)
@@ -1251,6 +1240,32 @@ do
                     task.wait(autoFishDelaySec)
                 end
             end)
+        end,
+    })
+    local autoFishPanel = autoFishToggle and autoFishToggle.CreateConfigPanel and autoFishToggle:CreateConfigPanel({
+        Title = "Auto Fish Settings",
+        Tooltip = "Configure Auto Fish",
+    }) or FishingTab
+    autoFishPanel:CreateInput({
+        Name = "Cast Delay (s)",
+        CurrentValue = "0.75",
+        Flag = "rar_auto_fish_delay",
+        Callback = function(value)
+            local n = tonumber(type(value) == "table" and value[1] or value)
+            if n and n >= 0.2 then
+                autoFishDelaySec = n
+                refreshFishSummary()
+            end
+        end,
+    })
+    autoFishPanel:CreateToggle({
+        Name = "Auto Reel",
+        CurrentValue = true,
+        Flag = "rar_auto_reel",
+        Callback = function(value)
+            autoReelEnabled = value == true
+            ensureSessionHook(getGameCtx())
+            refreshFishSummary()
         end,
     })
     FishingTab:CreateButton({
@@ -2329,37 +2344,19 @@ do
     })
 
     FarmTab:CreateSection("Plant")
-    do
-        local plantOptions = listFarmPlantOptions(getGameCtx())
-        if not table.find(plantOptions, selectedPlantId) and plantOptions[1] then
-            selectedPlantId = plantOptions[1]
-        end
-        FarmTab:CreateDropdown({
-            Name = "Plant Item",
-            Options = plantOptions,
-            CurrentOption = { selectedPlantId },
-            MultipleOptions = false,
-            Flag = "rar_farm_plant_item",
-            Callback = function(option)
-                local value = type(option) == "table" and option[1] or option
-                if type(value) == "string" and #value > 0 then
-                    selectedPlantId = value
-                    refreshFarmInfo()
-                end
-            end,
-        })
+    local plantOptions = listFarmPlantOptions(getGameCtx())
+    if not table.find(plantOptions, selectedPlantId) and plantOptions[1] then
+        selectedPlantId = plantOptions[1]
     end
-    FarmTab:CreateInput({
-        Name = "Keep Plant Stock",
-        CurrentValue = "10",
-        Flag = "rar_farm_plant_stock",
-        Callback = function(value)
-            local n = tonumber(type(value) == "table" and value[1] or value)
-            if n and n >= 0 then
-                plantStockTarget = math.floor(n)
-            end
-        end,
-    })
+    local autoPlantToggle
+    local function formatPlantSummary()
+        return string.format("%s · Stock %d", tostring(selectedPlantId), tonumber(plantStockTarget) or 10)
+    end
+    local function refreshPlantSummary()
+        if autoPlantToggle and autoPlantToggle.SetSummary then
+            autoPlantToggle:SetSummary(formatPlantSummary())
+        end
+    end
     FarmTab:CreateButton({
         Name = "Buy Selected Plant",
         Callback = function()
@@ -2399,8 +2396,9 @@ do
             end)
         end,
     })
-    FarmTab:CreateToggle({
+    autoPlantToggle = FarmTab:CreateToggle({
         Name = "Auto Plant",
+        Summary = formatPlantSummary(),
         CurrentValue = false,
         Flag = "rar_farm_auto_plant",
         Callback = function(value)
@@ -2416,6 +2414,37 @@ do
                     task.wait(autoPlantDelaySec)
                 end
             end)
+        end,
+    })
+    local autoPlantPanel = autoPlantToggle and autoPlantToggle.CreateConfigPanel and autoPlantToggle:CreateConfigPanel({
+        Title = "Plant Settings",
+        Tooltip = "Configure Plant & Stock",
+    }) or FarmTab
+    autoPlantPanel:CreateDropdown({
+        Name = "Plant Item",
+        Options = plantOptions,
+        CurrentOption = { selectedPlantId },
+        MultipleOptions = false,
+        Flag = "rar_farm_plant_item",
+        Callback = function(option)
+            local value = type(option) == "table" and option[1] or option
+            if type(value) == "string" and #value > 0 then
+                selectedPlantId = value
+                refreshFarmInfo()
+                refreshPlantSummary()
+            end
+        end,
+    })
+    autoPlantPanel:CreateInput({
+        Name = "Keep Plant Stock",
+        CurrentValue = "10",
+        Flag = "rar_farm_plant_stock",
+        Callback = function(value)
+            local n = tonumber(type(value) == "table" and value[1] or value)
+            if n and n >= 0 then
+                plantStockTarget = math.floor(n)
+                refreshPlantSummary()
+            end
         end,
     })
 
@@ -3076,37 +3105,19 @@ do
     })
 
     ShopTab:CreateSection("Auto Buy")
-    do
-        local options = listShopBuyOptions(getGameCtx())
-        if not table.find(options, selectedShopItemId) and options[1] then
-            selectedShopItemId = options[1]
-        end
-        ShopTab:CreateDropdown({
-            Name = "Shop Item",
-            Options = options,
-            CurrentOption = { selectedShopItemId },
-            MultipleOptions = false,
-            Flag = "rar_shop_item",
-            Callback = function(option)
-                local value = type(option) == "table" and option[1] or option
-                if type(value) == "string" and #value > 0 then
-                    selectedShopItemId = value
-                    refreshShopInfo()
-                end
-            end,
-        })
+    local shopOptions = listShopBuyOptions(getGameCtx())
+    if not table.find(shopOptions, selectedShopItemId) and shopOptions[1] then
+        selectedShopItemId = shopOptions[1]
     end
-    ShopTab:CreateInput({
-        Name = "Target Stock",
-        CurrentValue = "5",
-        Flag = "rar_shop_target_stock",
-        Callback = function(value)
-            local n = tonumber(type(value) == "table" and value[1] or value)
-            if n and n >= 0 then
-                autoBuyTargetStock = math.floor(n)
-            end
-        end,
-    })
+    local autoBuyToggle
+    local function formatShopBuySummary()
+        return string.format("%s · Target %d", tostring(selectedShopItemId), tonumber(autoBuyTargetStock) or 5)
+    end
+    local function refreshShopBuySummary()
+        if autoBuyToggle and autoBuyToggle.SetSummary then
+            autoBuyToggle:SetSummary(formatShopBuySummary())
+        end
+    end
     ShopTab:CreateButton({
         Name = "Buy Selected Item x1",
         Callback = function()
@@ -3115,8 +3126,9 @@ do
             refreshShopInfo()
         end,
     })
-    ShopTab:CreateToggle({
+    autoBuyToggle = ShopTab:CreateToggle({
         Name = "Auto Buy Selected",
+        Summary = formatShopBuySummary(),
         CurrentValue = false,
         Flag = "rar_shop_auto_buy",
         Callback = function(value)
@@ -3135,6 +3147,37 @@ do
                     task.wait(autoBuyDelaySec)
                 end
             end)
+        end,
+    })
+    local autoBuyPanel = autoBuyToggle and autoBuyToggle.CreateConfigPanel and autoBuyToggle:CreateConfigPanel({
+        Title = "Auto Buy Settings",
+        Tooltip = "Configure Shop Item & Stock",
+    }) or ShopTab
+    autoBuyPanel:CreateDropdown({
+        Name = "Shop Item",
+        Options = shopOptions,
+        CurrentOption = { selectedShopItemId },
+        MultipleOptions = false,
+        Flag = "rar_shop_item",
+        Callback = function(option)
+            local value = type(option) == "table" and option[1] or option
+            if type(value) == "string" and #value > 0 then
+                selectedShopItemId = value
+                refreshShopInfo()
+                refreshShopBuySummary()
+            end
+        end,
+    })
+    autoBuyPanel:CreateInput({
+        Name = "Target Stock",
+        CurrentValue = "5",
+        Flag = "rar_shop_target_stock",
+        Callback = function(value)
+            local n = tonumber(type(value) == "table" and value[1] or value)
+            if n and n >= 0 then
+                autoBuyTargetStock = math.floor(n)
+                refreshShopBuySummary()
+            end
         end,
     })
 

@@ -2166,55 +2166,20 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
-        Name = "Only Deposit When Rate >= Min",
-        Flag = "co_gate_deposit_rate",
-        CurrentValue = true,
-        Callback = function(enabled)
-            gateDepositByRate = enabled == true
-        end,
-    })
-
-    do
-        local minMult, maxMult = getMarketRateBounds()
-        if minDepositRate < minMult then
-            minDepositRate = minMult
-        elseif minDepositRate > maxMult then
-            minDepositRate = maxMult
+    local autoDepositToggle
+    local function formatAutoDepositSummary()
+        local ratePart = gateDepositByRate and string.format("Min %.2fx", tonumber(minDepositRate) or 1) or "Any rate"
+        return string.format("%s · %.1fs", ratePart, tonumber(autoDepositIntervalSec) or 1)
+    end
+    local function refreshAutoDepositSummary()
+        if autoDepositToggle and autoDepositToggle.SetSummary then
+            autoDepositToggle:SetSummary(formatAutoDepositSummary())
         end
-        MainTab:CreateSlider({
-            Name = "Min Deposit Rate",
-            Flag = "co_min_deposit_rate",
-            Range = { minMult, maxMult },
-            Increment = 0.05,
-            Suffix = "x",
-            CurrentValue = minDepositRate,
-            Callback = function(value)
-                local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
-                if parsed then
-                    minDepositRate = math.clamp(parsed, minMult, maxMult)
-                end
-            end,
-        })
     end
 
-    MainTab:CreateSlider({
-        Name = "Auto Deposit Interval",
-        Flag = "co_deposit_interval",
-        Range = { 0.5, 30 },
-        Increment = 0.5,
-        Suffix = "s",
-        CurrentValue = autoDepositIntervalSec,
-        Callback = function(value)
-            local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
-            if parsed then
-                autoDepositIntervalSec = math.clamp(parsed, 0.5, 30)
-            end
-        end,
-    })
-
-    MainTab:CreateToggle({
+    autoDepositToggle = MainTab:CreateToggle({
         Name = "Auto Deposit Carry",
+        Summary = formatAutoDepositSummary(),
         Flag = "co_auto_deposit",
         CurrentValue = false,
         Callback = function(enabled)
@@ -2228,6 +2193,61 @@ local function createMainTab()
                 runAutoDepositLoop(myToken)
             end)
             mountNotify({ Title = "Auto Deposit", Content = "Started" })
+        end,
+    })
+
+    local autoDepositPanel = autoDepositToggle and autoDepositToggle.CreateConfigPanel and autoDepositToggle:CreateConfigPanel({
+        Title = "Auto Deposit Settings",
+        Tooltip = "Configure Auto Deposit",
+    }) or MainTab
+
+    autoDepositPanel:CreateToggle({
+        Name = "Only Deposit When Rate >= Min",
+        Flag = "co_gate_deposit_rate",
+        CurrentValue = true,
+        Callback = function(enabled)
+            gateDepositByRate = enabled == true
+            refreshAutoDepositSummary()
+        end,
+    })
+
+    do
+        local minMult, maxMult = getMarketRateBounds()
+        if minDepositRate < minMult then
+            minDepositRate = minMult
+        elseif minDepositRate > maxMult then
+            minDepositRate = maxMult
+        end
+        autoDepositPanel:CreateSlider({
+            Name = "Min Deposit Rate",
+            Flag = "co_min_deposit_rate",
+            Range = { minMult, maxMult },
+            Increment = 0.05,
+            Suffix = "x",
+            CurrentValue = minDepositRate,
+            Callback = function(value)
+                local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
+                if parsed then
+                    minDepositRate = math.clamp(parsed, minMult, maxMult)
+                    refreshAutoDepositSummary()
+                end
+            end,
+        })
+    end
+
+    autoDepositPanel:CreateSlider({
+        Name = "Auto Deposit Interval",
+        Flag = "co_deposit_interval",
+        Range = { 0.5, 30 },
+        Increment = 0.5,
+        Suffix = "s",
+        CurrentValue = autoDepositIntervalSec,
+        Callback = function(value)
+            local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
+            if parsed then
+                autoDepositIntervalSec = math.clamp(parsed, 0.5, 30)
+                refreshAutoDepositSummary()
+            end
         end,
     })
 
@@ -2246,32 +2266,19 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
-        Name = "Auto Collect Interval",
-        Flag = "co_collect_cash_interval",
-        Range = { 0.5, 30 },
-        Increment = 0.5,
-        Suffix = "s",
-        CurrentValue = autoCollectCashIntervalSec,
-        Callback = function(value)
-            local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
-            if parsed then
-                autoCollectCashIntervalSec = math.clamp(parsed, 0.5, 30)
-            end
-        end,
-    })
+    local autoCollectToggle
+    local function formatAutoCollectSummary()
+        return string.format("Every %.1fs%s", tonumber(autoCollectCashIntervalSec) or 1, autoCollectCashUseTeleport and " · Teleport" or "")
+    end
+    local function refreshAutoCollectSummary()
+        if autoCollectToggle and autoCollectToggle.SetSummary then
+            autoCollectToggle:SetSummary(formatAutoCollectSummary())
+        end
+    end
 
-    MainTab:CreateToggle({
-        Name = "Teleport To Collect",
-        Flag = "co_collect_cash_teleport",
-        CurrentValue = false,
-        Callback = function(enabled)
-            autoCollectCashUseTeleport = enabled == true
-        end,
-    })
-
-    MainTab:CreateToggle({
+    autoCollectToggle = MainTab:CreateToggle({
         Name = "Auto Collect Cash",
+        Summary = formatAutoCollectSummary(),
         Flag = "co_auto_collect_cash",
         CurrentValue = false,
         Callback = function(enabled)
@@ -2285,6 +2292,37 @@ local function createMainTab()
                 runAutoCollectCashLoop(myToken)
             end)
             mountNotify({ Title = "Auto Collect Cash", Content = "Started (touch Cashier pad when pending > 0)" })
+        end,
+    })
+
+    local autoCollectPanel = autoCollectToggle and autoCollectToggle.CreateConfigPanel and autoCollectToggle:CreateConfigPanel({
+        Title = "Auto Collect Cash Settings",
+        Tooltip = "Configure Auto Collect Cash",
+    }) or MainTab
+
+    autoCollectPanel:CreateSlider({
+        Name = "Auto Collect Interval",
+        Flag = "co_collect_cash_interval",
+        Range = { 0.5, 30 },
+        Increment = 0.5,
+        Suffix = "s",
+        CurrentValue = autoCollectCashIntervalSec,
+        Callback = function(value)
+            local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
+            if parsed then
+                autoCollectCashIntervalSec = math.clamp(parsed, 0.5, 30)
+                refreshAutoCollectSummary()
+            end
+        end,
+    })
+
+    autoCollectPanel:CreateToggle({
+        Name = "Teleport To Collect",
+        Flag = "co_collect_cash_teleport",
+        CurrentValue = false,
+        Callback = function(enabled)
+            autoCollectCashUseTeleport = enabled == true
+            refreshAutoCollectSummary()
         end,
     })
 
@@ -2509,41 +2547,19 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
-        Name = "Auto Prompt Join Group",
-        Flag = "co_free_money_prompt_join",
-        CurrentValue = true,
-        Callback = function(enabled)
-            autoPromptJoinGroup = enabled == true
-        end,
-    })
+    local autoFreeMoneyToggle
+    local function formatFreeMoneySummary()
+        return string.format("Every %ds", math.floor((tonumber(autoClaimFreeMoneyIntervalSec) or 60) + 0.5))
+    end
+    local function refreshFreeMoneySummary()
+        if autoFreeMoneyToggle and autoFreeMoneyToggle.SetSummary then
+            autoFreeMoneyToggle:SetSummary(formatFreeMoneySummary())
+        end
+    end
 
-    MainTab:CreateToggle({
-        Name = "Auto Prompt Like Game",
-        Flag = "co_free_money_prompt_favorite",
-        CurrentValue = true,
-        Callback = function(enabled)
-            autoPromptFavorite = enabled == true
-        end,
-    })
-
-    MainTab:CreateSlider({
-        Name = "Auto Claim Interval",
-        Flag = "co_free_money_interval",
-        Range = { 5, 600 },
-        Increment = 5,
-        Suffix = "s",
-        CurrentValue = autoClaimFreeMoneyIntervalSec,
-        Callback = function(value)
-            local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
-            if parsed then
-                autoClaimFreeMoneyIntervalSec = math.clamp(parsed, 5, 600)
-            end
-        end,
-    })
-
-    MainTab:CreateToggle({
+    autoFreeMoneyToggle = MainTab:CreateToggle({
         Name = "Auto Claim Free Money",
+        Summary = formatFreeMoneySummary(),
         Flag = "co_auto_claim_free_money",
         CurrentValue = false,
         Callback = function(enabled)
@@ -2563,9 +2579,101 @@ local function createMainTab()
         end,
     })
 
+    local freeMoneyPanel = autoFreeMoneyToggle and autoFreeMoneyToggle.CreateConfigPanel and autoFreeMoneyToggle:CreateConfigPanel({
+        Title = "Auto Free Money Settings",
+        Tooltip = "Configure Auto Free Money",
+    }) or MainTab
+
+    freeMoneyPanel:CreateToggle({
+        Name = "Auto Prompt Join Group",
+        Flag = "co_free_money_prompt_join",
+        CurrentValue = true,
+        Callback = function(enabled)
+            autoPromptJoinGroup = enabled == true
+        end,
+    })
+
+    freeMoneyPanel:CreateToggle({
+        Name = "Auto Prompt Like Game",
+        Flag = "co_free_money_prompt_favorite",
+        CurrentValue = true,
+        Callback = function(enabled)
+            autoPromptFavorite = enabled == true
+        end,
+    })
+
+    freeMoneyPanel:CreateSlider({
+        Name = "Auto Claim Interval",
+        Flag = "co_free_money_interval",
+        Range = { 5, 600 },
+        Increment = 5,
+        Suffix = "s",
+        CurrentValue = autoClaimFreeMoneyIntervalSec,
+        Callback = function(value)
+            local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
+            if parsed then
+                autoClaimFreeMoneyIntervalSec = math.clamp(parsed, 5, 600)
+                refreshFreeMoneySummary()
+            end
+        end,
+    })
+
     MainTab:CreateSection("Auto Buy Capybara")
 
-    MainTab:CreateDropdown({
+    MainTab:CreateButton({
+        Name = "Buy Capybara Now",
+        Callback = function()
+            local ok, info = tryBuyCapybaraOnce()
+            if ok then
+                mountNotify({
+                    Title = "Buy Capybara",
+                    Content = string.format("Bought %s (cost %s)", info.label, formatNumber(info.cost)),
+                })
+            else
+                mountNotify({ Title = "Buy Capybara", Content = tostring(info) })
+            end
+        end,
+    })
+
+    local autoBuyCapToggle
+    local function formatAutoBuyCapSummary()
+        return string.format("Every %.1fs", tonumber(autoBuyCapybaraIntervalSec) or 1)
+    end
+    local function refreshAutoBuyCapSummary()
+        if autoBuyCapToggle and autoBuyCapToggle.SetSummary then
+            autoBuyCapToggle:SetSummary(formatAutoBuyCapSummary())
+        end
+    end
+
+    autoBuyCapToggle = MainTab:CreateToggle({
+        Name = "Auto Buy Capybara",
+        Summary = formatAutoBuyCapSummary(),
+        Flag = "co_auto_buy_capybara",
+        CurrentValue = false,
+        Callback = function(enabled)
+            autoBuyCapybaraEnabled = enabled == true
+            autoBuyCapybaraToken += 1
+            if not autoBuyCapybaraEnabled then
+                return
+            end
+            if next(autoBuyCapybaraSelected) == nil then
+                mountNotify({ Title = "Auto Buy Capybara", Content = "Select at least one amount first" })
+                return
+            end
+            local myToken = autoBuyCapybaraToken
+            task.spawn(function()
+                runAutoBuyCapybaraLoop(myToken)
+            end)
+            mountNotify({ Title = "Auto Buy Capybara", Content = "Started (highest affordable amount first)" })
+        end,
+    })
+
+    local autoBuyCapPanel = autoBuyCapToggle and autoBuyCapToggle.CreateConfigPanel and autoBuyCapToggle:CreateConfigPanel({
+        Title = "Auto Buy Capybara Settings",
+        Tooltip = "Configure Auto Buy Capybara",
+    }) or MainTab
+
+    autoBuyCapPanel:CreateDropdown({
         Name = "Buy Amounts",
         Flag = "co_buy_capybara_amounts",
         Options = { "1", "5", "25", "100" },
@@ -2589,22 +2697,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateButton({
-        Name = "Buy Capybara Now",
-        Callback = function()
-            local ok, info = tryBuyCapybaraOnce()
-            if ok then
-                mountNotify({
-                    Title = "Buy Capybara",
-                    Content = string.format("Bought %s (cost %s)", info.label, formatNumber(info.cost)),
-                })
-            else
-                mountNotify({ Title = "Buy Capybara", Content = tostring(info) })
-            end
-        end,
-    })
-
-    MainTab:CreateSlider({
+    autoBuyCapPanel:CreateSlider({
         Name = "Auto Buy Interval",
         Flag = "co_buy_capybara_interval",
         Range = { 0.1, 10 },
@@ -2615,29 +2708,8 @@ local function createMainTab()
             local parsed = tonumber(value) or (type(value) == "table" and tonumber(value[1]))
             if parsed then
                 autoBuyCapybaraIntervalSec = math.clamp(parsed, 0.1, 10)
+                refreshAutoBuyCapSummary()
             end
-        end,
-    })
-
-    MainTab:CreateToggle({
-        Name = "Auto Buy Capybara",
-        Flag = "co_auto_buy_capybara",
-        CurrentValue = false,
-        Callback = function(enabled)
-            autoBuyCapybaraEnabled = enabled == true
-            autoBuyCapybaraToken += 1
-            if not autoBuyCapybaraEnabled then
-                return
-            end
-            if next(autoBuyCapybaraSelected) == nil then
-                mountNotify({ Title = "Auto Buy Capybara", Content = "Select at least one amount first" })
-                return
-            end
-            local myToken = autoBuyCapybaraToken
-            task.spawn(function()
-                runAutoBuyCapybaraLoop(myToken)
-            end)
-            mountNotify({ Title = "Auto Buy Capybara", Content = "Started (highest affordable amount first)" })
         end,
     })
 

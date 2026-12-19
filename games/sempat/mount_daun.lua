@@ -1184,69 +1184,19 @@ do
         Content = "Total summits: 0\nLast run: —",
     })
 
-    MainTab:CreateDropdown({
-        Name = "Mode",
-        Flag = "daun_auto_summit_mode",
-        Options = { "Teleport" },
-        CurrentOption = { "Teleport" },
-        Callback = function(value)
-            autoSummitMode = rayfieldDropdownFirst(value) or "Teleport"
-        end,
-    })
-
-    summitQtyInput = MainTab:CreateInput({
-        Name = "Qty of summit",
-        Flag = "daun_auto_summit_qty",
-        PlaceholderText = "Empty = unlimited",
-        CurrentValue = "",
-        Callback = function(value)
-            summitQty = value
-        end,
-    })
-
-    local checkpointDelayPopup = Window:CreatePopup({
-        Title = "Checkpoint delays",
-        Content = "Wait after each checkpoint before the next teleport",
-        Height = 400,
-    })
-    checkpointDelayPopup:CreateSection("Delay")
-    for _, entry in ipairs(summitRoute) do
-        checkpointDelayPopup:CreateSlider({
-            Name = entry.label or entry.name,
-            Flag = "daun_auto_summit_delay_" .. tostring(entry.name),
-            Range = { MIN_ROUTE_DELAY_SEC, 50 },
-            Increment = 0.5,
-            Suffix = "s",
-            CurrentValue = getRouteDelaySec(entry),
-            Callback = function(value)
-                entry.delay = math.max(MIN_ROUTE_DELAY_SEC, tonumber(value) or DEFAULT_TELEPORT_DURATION_SEC)
-                refreshIdleStatus()
-            end,
-        })
+    local function formatAutoSummitSummary()
+        local qtyLabel = (type(summitQty) == "string" and summitQty ~= "") and (summitQty .. " runs") or "Unlimited"
+        return string.format("%s · %s · Tween %.1fs", tostring(autoSummitMode), qtyLabel, tonumber(tweenDurationSec) or DEFAULT_TWEEN_DURATION_SEC)
     end
-
-    MainTab:CreateButton({
-        Name = "Checkpoint delays",
-        Callback = function()
-            checkpointDelayPopup:Open()
-        end,
-    })
-
-    MainTab:CreateSlider({
-        Name = "Tween Duration",
-        Flag = "daun_auto_summit_tweenDuration",
-        Range = { 0, 5 },
-        Increment = 0.1,
-        Suffix = "s",
-        CurrentValue = DEFAULT_TWEEN_DURATION_SEC,
-        Callback = function(value)
-            tweenDurationSec = tonumber(value) or DEFAULT_TWEEN_DURATION_SEC
-            refreshIdleStatus()
-        end,
-    })
+    local function refreshAutoSummitSummary()
+        if autoSummitMainToggle and autoSummitMainToggle.SetSummary then
+            autoSummitMainToggle:SetSummary(formatAutoSummitSummary())
+        end
+    end
 
     autoSummitMainToggle = MainTab:CreateToggle({
         Name = "Auto Summit",
+        Summary = formatAutoSummitSummary(),
         Flag = "daun_auto_summit_enabled",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1269,6 +1219,64 @@ do
             end
         end,
     })
+
+    local autoSummitPanel = autoSummitMainToggle and autoSummitMainToggle.CreateConfigPanel and autoSummitMainToggle:CreateConfigPanel({
+        Title = "Auto Summit Settings",
+        Tooltip = "Configure Auto Summit",
+    }) or nil
+    local summitGeneralTarget = autoSummitPanel and autoSummitPanel:CreateGroup("General") or MainTab
+    local summitDelaysTarget = autoSummitPanel and autoSummitPanel:CreateGroup("Delays") or MainTab
+
+    summitGeneralTarget:CreateDropdown({
+        Name = "Mode",
+        Flag = "daun_auto_summit_mode",
+        Options = { "Teleport" },
+        CurrentOption = { "Teleport" },
+        Callback = function(value)
+            autoSummitMode = rayfieldDropdownFirst(value) or "Teleport"
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    summitQtyInput = summitGeneralTarget:CreateInput({
+        Name = "Qty of summit",
+        Flag = "daun_auto_summit_qty",
+        PlaceholderText = "Empty = unlimited",
+        CurrentValue = "",
+        Callback = function(value)
+            summitQty = value
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    summitGeneralTarget:CreateSlider({
+        Name = "Tween Duration",
+        Flag = "daun_auto_summit_tweenDuration",
+        Range = { 0, 5 },
+        Increment = 0.1,
+        Suffix = "s",
+        CurrentValue = DEFAULT_TWEEN_DURATION_SEC,
+        Callback = function(value)
+            tweenDurationSec = tonumber(value) or DEFAULT_TWEEN_DURATION_SEC
+            refreshIdleStatus()
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    for _, entry in ipairs(summitRoute) do
+        summitDelaysTarget:CreateSlider({
+            Name = entry.label or entry.name,
+            Flag = "daun_auto_summit_delay_" .. tostring(entry.name),
+            Range = { MIN_ROUTE_DELAY_SEC, 50 },
+            Increment = 0.5,
+            Suffix = "s",
+            CurrentValue = getRouteDelaySec(entry),
+            Callback = function(value)
+                entry.delay = math.max(MIN_ROUTE_DELAY_SEC, tonumber(value) or DEFAULT_TELEPORT_DURATION_SEC)
+                refreshIdleStatus()
+            end,
+        })
+    end
 
     MainTab:CreateSection("Checkpoint")
 
@@ -1695,48 +1703,11 @@ do
         Content = "(not carrying anyone)",
     })
 
-    MainTab:CreateDropdown({
-        Name = "Carry Type",
-        Flag = "daun_carry_type",
-        Options = CARRY_TYPE_OPTIONS,
-        CurrentOption = { carryTypeLabel },
-        Callback = function(value)
-            carryTypeLabel = rayfieldDropdownFirst(value) or "Head Carry"
-        end,
-    })
-
-    SendRequestCarryPlayersDropdown = MainTab:CreateDropdown({
-        Name = "To",
-        Flag = "daun_main_send_carry_to",
-        Options = carryDropdownOptions(),
-        CurrentOption = {},
-        MultipleOptions = true,
-        Search = true,
-        Callback = function(selected)
-            if type(selected) == "table" then
-                sendRequestCarrySelected = selected
-            elseif selected then
-                sendRequestCarrySelected = { selected }
-            else
-                sendRequestCarrySelected = {}
-            end
-        end,
-    })
-
-    MainTab:CreateInput({
-        Name = "By Name (additional)",
-        Flag = "daun_main_send_carry_by_name",
-        PlaceholderText = "Display names, e.g. kyazuramoe, FriendName",
-        CurrentValue = "",
-        Callback = function(value)
-            sendRequestCarryAdditionalPlayersText = value or ""
-        end,
-    })
-
     local SendRequestCarryAutoToggle
     local SendRequestCarryAutoNearbyToggle
     SendRequestCarryAutoToggle = MainTab:CreateToggle({
         Name = "Auto Send",
+        Summary = tostring(carryTypeLabel),
         Flag = "daun_main_send_carry_auto",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1769,13 +1740,59 @@ do
                     return sendRequestCarryAutoLoopToken
                 end,
                 carryCollectTargetIds,
-                "No targets — select players and/or add names that match someone in the server"
+                "No targets: select players and/or add names that match someone in the server"
             )
 
             mountNotify({
                 Title = "Auto Carry",
                 Content = "Auto send started (" .. carryTypeLabel .. ")",
             })
+        end,
+    })
+
+    local sendCarryPanel = SendRequestCarryAutoToggle and SendRequestCarryAutoToggle.CreateConfigPanel and SendRequestCarryAutoToggle:CreateConfigPanel({
+        Title = "Auto Carry Settings",
+        Tooltip = "Configure Carry Targets",
+    }) or MainTab
+
+    sendCarryPanel:CreateDropdown({
+        Name = "Carry Type",
+        Flag = "daun_carry_type",
+        Options = CARRY_TYPE_OPTIONS,
+        CurrentOption = { carryTypeLabel },
+        Callback = function(value)
+            carryTypeLabel = rayfieldDropdownFirst(value) or "Head Carry"
+            if SendRequestCarryAutoToggle and SendRequestCarryAutoToggle.SetSummary then
+                SendRequestCarryAutoToggle:SetSummary(tostring(carryTypeLabel))
+            end
+        end,
+    })
+
+    SendRequestCarryPlayersDropdown = sendCarryPanel:CreateDropdown({
+        Name = "To",
+        Flag = "daun_main_send_carry_to",
+        Options = carryDropdownOptions(),
+        CurrentOption = {},
+        MultipleOptions = true,
+        Search = true,
+        Callback = function(selected)
+            if type(selected) == "table" then
+                sendRequestCarrySelected = selected
+            elseif selected then
+                sendRequestCarrySelected = { selected }
+            else
+                sendRequestCarrySelected = {}
+            end
+        end,
+    })
+
+    sendCarryPanel:CreateInput({
+        Name = "By Name (additional)",
+        Flag = "daun_main_send_carry_by_name",
+        PlaceholderText = "Display names, e.g. kyazuramoe, FriendName",
+        CurrentValue = "",
+        Callback = function(value)
+            sendRequestCarryAdditionalPlayersText = value or ""
         end,
     })
 
@@ -2660,48 +2677,18 @@ do
     })
 
     FishingTab:CreateSection("Auto Fish")
-    FishingTab:CreateSlider({
-        Name = "Delay",
-        Flag = "daun_fish_delay",
-        Range = { MIN_INSTANT_FISH_DELAY_SEC, 5 },
-        Increment = 0.05,
-        Suffix = "s",
-        CurrentValue = autoFishDelaySec,
-        Callback = function(value)
-            autoFishDelaySec = math.max(MIN_INSTANT_FISH_DELAY_SEC, tonumber(value) or MIN_INSTANT_FISH_DELAY_SEC)
-        end,
-    })
-    FishingTab:CreateSlider({
-        Name = "Delay after cast",
-        Flag = "daun_fish_instant_after_cast",
-        Range = { MIN_INSTANT_FISH_DELAY_SEC, 5 },
-        Increment = 0.05,
-        Suffix = "s",
-        CurrentValue = instantAfterCastSec,
-        Callback = function(value)
-            instantAfterCastSec = math.max(MIN_INSTANT_FISH_DELAY_SEC, tonumber(value) or MIN_INSTANT_FISH_DELAY_SEC)
-        end,
-    })
-    FishingTab:CreateSlider({
-        Name = "Power",
-        Flag = "daun_fish_power",
-        Range = { 0, 100 },
-        Increment = 1,
-        CurrentValue = autoFishPower,
-        Callback = function(value)
-            autoFishPower = math.clamp(math.floor(tonumber(value) or 100), 0, 100)
-        end,
-    })
-    FishingTab:CreateToggle({
-        Name = "Auto sell when full",
-        Flag = "daun_fish_auto_sell_full",
-        CurrentValue = false,
-        Callback = function(value)
-            autoSellWhenFull = value == true
-        end,
-    })
+    local function formatAutoFishSummary()
+        return string.format("Delay %.2fs · Power %d%s", tonumber(autoFishDelaySec) or 0, tonumber(autoFishPower) or 100, autoSellWhenFull and " · Auto sell" or "")
+    end
+    local function refreshAutoFishSummary()
+        if autoFishToggle and autoFishToggle.SetSummary then
+            autoFishToggle:SetSummary(formatAutoFishSummary())
+        end
+    end
+
     autoFishToggle = FishingTab:CreateToggle({
         Name = "Auto Fish",
+        Summary = formatAutoFishSummary(),
         Flag = "daun_fish_auto",
         CurrentValue = false,
         Callback = function(value)
@@ -2735,6 +2722,55 @@ do
                     task.wait(math.max(MIN_INSTANT_FISH_DELAY_SEC, tonumber(autoFishDelaySec) or MIN_INSTANT_FISH_DELAY_SEC))
                 end
             end)
+        end,
+    })
+
+    local autoFishPanel = autoFishToggle and autoFishToggle.CreateConfigPanel and autoFishToggle:CreateConfigPanel({
+        Title = "Auto Fish Settings",
+        Tooltip = "Configure Auto Fish",
+    }) or FishingTab
+
+    autoFishPanel:CreateSlider({
+        Name = "Delay",
+        Flag = "daun_fish_delay",
+        Range = { MIN_INSTANT_FISH_DELAY_SEC, 5 },
+        Increment = 0.05,
+        Suffix = "s",
+        CurrentValue = autoFishDelaySec,
+        Callback = function(value)
+            autoFishDelaySec = math.max(MIN_INSTANT_FISH_DELAY_SEC, tonumber(value) or MIN_INSTANT_FISH_DELAY_SEC)
+            refreshAutoFishSummary()
+        end,
+    })
+    autoFishPanel:CreateSlider({
+        Name = "Delay after cast",
+        Flag = "daun_fish_instant_after_cast",
+        Range = { MIN_INSTANT_FISH_DELAY_SEC, 5 },
+        Increment = 0.05,
+        Suffix = "s",
+        CurrentValue = instantAfterCastSec,
+        Callback = function(value)
+            instantAfterCastSec = math.max(MIN_INSTANT_FISH_DELAY_SEC, tonumber(value) or MIN_INSTANT_FISH_DELAY_SEC)
+        end,
+    })
+    autoFishPanel:CreateSlider({
+        Name = "Power",
+        Flag = "daun_fish_power",
+        Range = { 0, 100 },
+        Increment = 1,
+        CurrentValue = autoFishPower,
+        Callback = function(value)
+            autoFishPower = math.clamp(math.floor(tonumber(value) or 100), 0, 100)
+            refreshAutoFishSummary()
+        end,
+    })
+    autoFishPanel:CreateToggle({
+        Name = "Auto sell when full",
+        Flag = "daun_fish_auto_sell_full",
+        CurrentValue = false,
+        Callback = function(value)
+            autoSellWhenFull = value == true
+            refreshAutoFishSummary()
         end,
     })
     FishingTab:CreateButton({
@@ -2790,15 +2826,20 @@ do
             end)
         end,
     })
-    FishingTab:CreateToggle({
+    local autoFavToggle = FishingTab:CreateToggle({
         Name = "Auto favorite",
+        Summary = "Filter by rarity or fish name",
         Flag = "daun_fish_auto_fav",
         CurrentValue = false,
         Callback = function(value)
             autoFavoriteEnabled = value == true
         end,
     })
-    FishingTab:CreateDropdown({
+    local autoFavPanel = autoFavToggle and autoFavToggle.CreateConfigPanel and autoFavToggle:CreateConfigPanel({
+        Title = "Auto Favorite Settings",
+        Tooltip = "Configure Auto Favorite",
+    }) or FishingTab
+    autoFavPanel:CreateDropdown({
         Name = "Favorite rarities",
         Flag = "daun_fish_auto_fav_rarities",
         Options = FISH_RARITY_OPTIONS,
@@ -2810,7 +2851,7 @@ do
             setSelectedLookup(autoFavoriteRarities, autoFavoriteRaritySet)
         end,
     })
-    autoFavoriteNamesDropdown = FishingTab:CreateDropdown({
+    autoFavoriteNamesDropdown = autoFavPanel:CreateDropdown({
         Name = "Favorite names",
         Flag = "daun_fish_auto_fav_names",
         Options = fishNames,

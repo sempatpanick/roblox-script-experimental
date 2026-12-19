@@ -3031,8 +3031,9 @@ do
 
         OrchardTab:CreateSection("Auto Eat")
 
-        OrchardTab:CreateToggle({
+        local autoEatToggle = OrchardTab:CreateToggle({
             Name = "Auto Eat Fruit",
+            Summary = "Power & queue options",
             Flag = "orchard_auto_eat_fruit",
             CurrentValue = false,
             Callback = function(enabled)
@@ -3055,7 +3056,12 @@ do
             end,
         })
 
-        OrchardTab:CreateToggle({
+        local autoEatPanel = autoEatToggle and autoEatToggle.CreateConfigPanel and autoEatToggle:CreateConfigPanel({
+            Title = "Auto Eat Settings",
+            Tooltip = "Configure Auto Eat",
+        }) or OrchardTab
+
+        autoEatPanel:CreateToggle({
             Name = "Enable Auto Eat Power",
             Flag = "orchard_auto_eat_power",
             CurrentValue = false,
@@ -3078,7 +3084,7 @@ do
             end,
         })
 
-        OrchardTab:CreateToggle({
+        autoEatPanel:CreateToggle({
             Name = "Auto Fill Eat Queue",
             Flag = "orchard_auto_eat_queue",
             CurrentValue = false,
@@ -3629,29 +3635,19 @@ do
             Content = "Loading...",
         })
 
-        MainTab:CreateInput({
-            Name = "Target Gain (%)",
-            PlaceholderText = "Percent of own investors to gain before rebirth",
-            Flag = "main_rebirth_target_percent",
-            CurrentValue = tostring(rebirthTargetPercent),
-            Callback = function(value)
-                rebirthTargetPercent = math.max(0, tonumber(value) or rebirthTargetPercent)
-                requestRebirthInfoRefresh()
-            end,
-        })
+        local autoRebirthToggle
+        local function formatRebirthSummary()
+            return string.format("Target +%s%% · %.1fs", tostring(rebirthTargetPercent), tonumber(autoRebirthDelaySec) or 1)
+        end
+        local function refreshRebirthSummary()
+            if autoRebirthToggle and autoRebirthToggle.SetSummary then
+                autoRebirthToggle:SetSummary(formatRebirthSummary())
+            end
+        end
 
-        MainTab:CreateInput({
-            Name = "Delay (seconds)",
-            PlaceholderText = "Seconds between auto rebirth checks",
-            Flag = "main_auto_rebirth_delay",
-            CurrentValue = tostring(autoRebirthDelaySec),
-            Callback = function(value)
-                autoRebirthDelaySec = math.max(0.1, tonumber(value) or 1)
-            end,
-        })
-
-        MainTab:CreateToggle({
+        autoRebirthToggle = MainTab:CreateToggle({
             Name = "Auto Rebirth",
+            Summary = formatRebirthSummary(),
             Flag = "main_auto_rebirth",
             CurrentValue = false,
             Callback = function(enabled)
@@ -3676,6 +3672,34 @@ do
             end,
         })
 
+        local autoRebirthPanel = autoRebirthToggle and autoRebirthToggle.CreateConfigPanel and autoRebirthToggle:CreateConfigPanel({
+            Title = "Auto Rebirth Settings",
+            Tooltip = "Configure Auto Rebirth",
+        }) or MainTab
+
+        autoRebirthPanel:CreateInput({
+            Name = "Target Gain (%)",
+            PlaceholderText = "Percent of own investors to gain before rebirth",
+            Flag = "main_rebirth_target_percent",
+            CurrentValue = tostring(rebirthTargetPercent),
+            Callback = function(value)
+                rebirthTargetPercent = math.max(0, tonumber(value) or rebirthTargetPercent)
+                requestRebirthInfoRefresh()
+                refreshRebirthSummary()
+            end,
+        })
+
+        autoRebirthPanel:CreateInput({
+            Name = "Delay (seconds)",
+            PlaceholderText = "Seconds between auto rebirth checks",
+            Flag = "main_auto_rebirth_delay",
+            CurrentValue = tostring(autoRebirthDelaySec),
+            Callback = function(value)
+                autoRebirthDelaySec = math.max(0.1, tonumber(value) or 1)
+                refreshRebirthSummary()
+            end,
+        })
+
         task.spawn(function()
             requestRebirthInfoRefresh()
         end)
@@ -3692,33 +3716,19 @@ do
             Content = "Loading...",
         })
 
-        MainTab:CreateInput({
-            Name = "Starting Bonus",
-            PlaceholderText = "Minimum starting bonus before evolve (0 = any)",
-            Flag = "main_auto_evolve_starting_bonus",
-            CurrentValue = tostring(autoEvolveStartingBonusTarget),
-            Callback = function(value)
-                if type(value) == "string" and #value > 0 then
-                    autoEvolveStartingBonusTarget = value
-                else
-                    autoEvolveStartingBonusTarget = tostring(tonumber(value) or 0)
-                end
-                requestEvolutionInfoRefresh()
-            end,
-        })
+        local autoEvolveToggle
+        local function formatEvolveSummary()
+            return string.format("Min bonus %s · %.1fs", tostring(autoEvolveStartingBonusTarget), tonumber(autoEvolveDelaySec) or 1)
+        end
+        local function refreshEvolveSummary()
+            if autoEvolveToggle and autoEvolveToggle.SetSummary then
+                autoEvolveToggle:SetSummary(formatEvolveSummary())
+            end
+        end
 
-        MainTab:CreateInput({
-            Name = "Delay (seconds)",
-            PlaceholderText = "Seconds between auto evolve checks",
-            Flag = "main_auto_evolve_delay",
-            CurrentValue = tostring(autoEvolveDelaySec),
-            Callback = function(value)
-                autoEvolveDelaySec = math.max(0.1, tonumber(value) or 1)
-            end,
-        })
-
-        MainTab:CreateToggle({
+        autoEvolveToggle = MainTab:CreateToggle({
             Name = "Auto Evolve",
+            Summary = formatEvolveSummary(),
             Flag = "main_auto_evolve",
             CurrentValue = false,
             Callback = function(enabled)
@@ -3740,6 +3750,38 @@ do
                         task.wait(if ok then delay else math.max(delay, 1))
                     end
                 end)
+            end,
+        })
+
+        local autoEvolvePanel = autoEvolveToggle and autoEvolveToggle.CreateConfigPanel and autoEvolveToggle:CreateConfigPanel({
+            Title = "Auto Evolve Settings",
+            Tooltip = "Configure Auto Evolve",
+        }) or MainTab
+
+        autoEvolvePanel:CreateInput({
+            Name = "Starting Bonus",
+            PlaceholderText = "Minimum starting bonus before evolve (0 = any)",
+            Flag = "main_auto_evolve_starting_bonus",
+            CurrentValue = tostring(autoEvolveStartingBonusTarget),
+            Callback = function(value)
+                if type(value) == "string" and #value > 0 then
+                    autoEvolveStartingBonusTarget = value
+                else
+                    autoEvolveStartingBonusTarget = tostring(tonumber(value) or 0)
+                end
+                requestEvolutionInfoRefresh()
+                refreshEvolveSummary()
+            end,
+        })
+
+        autoEvolvePanel:CreateInput({
+            Name = "Delay (seconds)",
+            PlaceholderText = "Seconds between auto evolve checks",
+            Flag = "main_auto_evolve_delay",
+            CurrentValue = tostring(autoEvolveDelaySec),
+            Callback = function(value)
+                autoEvolveDelaySec = math.max(0.1, tonumber(value) or 1)
+                refreshEvolveSummary()
             end,
         })
 
@@ -4149,27 +4191,19 @@ do
 
         MainTab:CreateSection("Auto Claim Offline Cash")
 
-        MainTab:CreateInput({
-            Name = "Delay (seconds)",
-            PlaceholderText = "Seconds between offline cash claim checks",
-            Flag = "main_auto_claim_offline_delay",
-            CurrentValue = tostring(autoClaimOfflineDelaySec),
-            Callback = function(value)
-                autoClaimOfflineDelaySec = math.max(0.1, tonumber(value) or 1)
-            end,
-        })
+        local autoOfflineToggle
+        local function formatOfflineSummary()
+            return string.format("%.1fs · %s", tonumber(autoClaimOfflineDelaySec) or 1, autoClaimOfflineUseFreeDouble and "Free 2x" or "Normal")
+        end
+        local function refreshOfflineSummary()
+            if autoOfflineToggle and autoOfflineToggle.SetSummary then
+                autoOfflineToggle:SetSummary(formatOfflineSummary())
+            end
+        end
 
-        MainTab:CreateToggle({
-            Name = "Use Free Double",
-            Flag = "main_auto_claim_offline_free_double",
-            CurrentValue = autoClaimOfflineUseFreeDouble,
-            Callback = function(enabled)
-                autoClaimOfflineUseFreeDouble = enabled == true
-            end,
-        })
-
-        MainTab:CreateToggle({
+        autoOfflineToggle = MainTab:CreateToggle({
             Name = "Auto Claim Offline Cash",
+            Summary = formatOfflineSummary(),
             Flag = "main_auto_claim_offline",
             CurrentValue = false,
             Callback = function(enabled)
@@ -4205,6 +4239,32 @@ do
                         task.wait(if ok then delay else math.max(delay, 1))
                     end
                 end)
+            end,
+        })
+
+        local autoOfflinePanel = autoOfflineToggle and autoOfflineToggle.CreateConfigPanel and autoOfflineToggle:CreateConfigPanel({
+            Title = "Offline Cash Settings",
+            Tooltip = "Configure Offline Cash Claim",
+        }) or MainTab
+
+        autoOfflinePanel:CreateInput({
+            Name = "Delay (seconds)",
+            PlaceholderText = "Seconds between offline cash claim checks",
+            Flag = "main_auto_claim_offline_delay",
+            CurrentValue = tostring(autoClaimOfflineDelaySec),
+            Callback = function(value)
+                autoClaimOfflineDelaySec = math.max(0.1, tonumber(value) or 1)
+                refreshOfflineSummary()
+            end,
+        })
+
+        autoOfflinePanel:CreateToggle({
+            Name = "Use Free Double",
+            Flag = "main_auto_claim_offline_free_double",
+            CurrentValue = autoClaimOfflineUseFreeDouble,
+            Callback = function(enabled)
+                autoClaimOfflineUseFreeDouble = enabled == true
+                refreshOfflineSummary()
             end,
         })
     end
@@ -4996,29 +5056,19 @@ do
             Content = "Loading...",
         })
 
-        MainTab:CreateInput({
-            Name = "Target Progress (%)",
-            PlaceholderText = "Progress percent required before ascend (100 = all buttons)",
-            Flag = "main_ascend_target_percent",
-            CurrentValue = tostring(ascendProgressTargetPercent),
-            Callback = function(value)
-                ascendProgressTargetPercent = math.max(0, tonumber(value) or ascendProgressTargetPercent)
-                requestAscensionInfoRefresh()
-            end,
-        })
+        local autoAscendToggle
+        local function formatAscendSummary()
+            return string.format("Target %s%% · %.1fs", tostring(ascendProgressTargetPercent), tonumber(autoAscendDelaySec) or 1)
+        end
+        local function refreshAscendSummary()
+            if autoAscendToggle and autoAscendToggle.SetSummary then
+                autoAscendToggle:SetSummary(formatAscendSummary())
+            end
+        end
 
-        MainTab:CreateInput({
-            Name = "Delay (seconds)",
-            PlaceholderText = "Seconds between auto ascend checks",
-            Flag = "main_auto_ascend_delay",
-            CurrentValue = tostring(autoAscendDelaySec),
-            Callback = function(value)
-                autoAscendDelaySec = math.max(0.1, tonumber(value) or 1)
-            end,
-        })
-
-        MainTab:CreateToggle({
+        autoAscendToggle = MainTab:CreateToggle({
             Name = "Auto Ascend",
+            Summary = formatAscendSummary(),
             Flag = "main_auto_ascend",
             CurrentValue = false,
             Callback = function(enabled)
@@ -5040,6 +5090,34 @@ do
                         task.wait(if ok then delay else math.max(delay, 1))
                     end
                 end)
+            end,
+        })
+
+        local autoAscendPanel = autoAscendToggle and autoAscendToggle.CreateConfigPanel and autoAscendToggle:CreateConfigPanel({
+            Title = "Auto Ascend Settings",
+            Tooltip = "Configure Auto Ascend",
+        }) or MainTab
+
+        autoAscendPanel:CreateInput({
+            Name = "Target Progress (%)",
+            PlaceholderText = "Progress percent required before ascend (100 = all buttons)",
+            Flag = "main_ascend_target_percent",
+            CurrentValue = tostring(ascendProgressTargetPercent),
+            Callback = function(value)
+                ascendProgressTargetPercent = math.max(0, tonumber(value) or ascendProgressTargetPercent)
+                requestAscensionInfoRefresh()
+                refreshAscendSummary()
+            end,
+        })
+
+        autoAscendPanel:CreateInput({
+            Name = "Delay (seconds)",
+            PlaceholderText = "Seconds between auto ascend checks",
+            Flag = "main_auto_ascend_delay",
+            CurrentValue = tostring(autoAscendDelaySec),
+            Callback = function(value)
+                autoAscendDelaySec = math.max(0.1, tonumber(value) or 1)
+                refreshAscendSummary()
             end,
         })
 
@@ -5367,31 +5445,19 @@ do
 
         MainTab:CreateSection("Auto Pick Fruit")
 
-        MainTab:CreateDropdown({
-            Name = "Mode",
-            Flag = "main_auto_pick_fruit_mode",
-            Options = AUTO_PICK_FRUIT_MODES,
-            CurrentOption = { autoPickFruitMode },
-            Callback = function(value)
-                local picked = rayfieldDropdownFirst(value)
-                if picked and table.find(AUTO_PICK_FRUIT_MODES, picked) then
-                    autoPickFruitMode = picked
-                end
-            end,
-        })
+        local autoPickFruitToggle
+        local function formatPickFruitSummary()
+            return string.format("%s · %.2fs", tostring(autoPickFruitMode), tonumber(autoPickFruitDelaySec) or 5)
+        end
+        local function refreshPickFruitSummary()
+            if autoPickFruitToggle and autoPickFruitToggle.SetSummary then
+                autoPickFruitToggle:SetSummary(formatPickFruitSummary())
+            end
+        end
 
-        MainTab:CreateInput({
-            Name = "Delay (seconds)",
-            PlaceholderText = "Seconds between auto fruit picks",
-            Flag = "main_auto_pick_fruit_delay",
-            CurrentValue = tostring(autoPickFruitDelaySec),
-            Callback = function(value)
-                autoPickFruitDelaySec = math.max(0.05, tonumber(value) or autoPickFruitDelaySec)
-            end,
-        })
-
-        MainTab:CreateToggle({
+        autoPickFruitToggle = MainTab:CreateToggle({
             Name = "Auto Pick Fruit",
+            Summary = formatPickFruitSummary(),
             Flag = "main_auto_pick_fruit",
             CurrentValue = false,
             Callback = function(enabled)
@@ -5420,6 +5486,36 @@ do
                         task.wait(if ok then delay else math.max(delay, 1))
                     end
                 end)
+            end,
+        })
+
+        local autoPickFruitPanel = autoPickFruitToggle and autoPickFruitToggle.CreateConfigPanel and autoPickFruitToggle:CreateConfigPanel({
+            Title = "Auto Pick Fruit Settings",
+            Tooltip = "Configure Auto Pick Fruit",
+        }) or MainTab
+
+        autoPickFruitPanel:CreateDropdown({
+            Name = "Mode",
+            Flag = "main_auto_pick_fruit_mode",
+            Options = AUTO_PICK_FRUIT_MODES,
+            CurrentOption = { autoPickFruitMode },
+            Callback = function(value)
+                local picked = rayfieldDropdownFirst(value)
+                if picked and table.find(AUTO_PICK_FRUIT_MODES, picked) then
+                    autoPickFruitMode = picked
+                    refreshPickFruitSummary()
+                end
+            end,
+        })
+
+        autoPickFruitPanel:CreateInput({
+            Name = "Delay (seconds)",
+            PlaceholderText = "Seconds between auto fruit picks",
+            Flag = "main_auto_pick_fruit_delay",
+            CurrentValue = tostring(autoPickFruitDelaySec),
+            Callback = function(value)
+                autoPickFruitDelaySec = math.max(0.05, tonumber(value) or autoPickFruitDelaySec)
+                refreshPickFruitSummary()
             end,
         })
 

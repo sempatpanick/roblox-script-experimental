@@ -1591,8 +1591,25 @@ local function createMainTab()
 
     MainTab:CreateSection("Aimbot")
 
-    MainTab:CreateToggle({
+    local aimbotToggle
+    local function formatAimbotSummary()
+        return string.format(
+            "%s · %s · Smooth %s · FOV %dpx",
+            tostring(aimbotTargetPart),
+            tostring(aimbotTriggerMode),
+            tostring(aimHumanizer.config.smoothness),
+            math.floor(aimbotFovRadius + 0.5)
+        )
+    end
+    local function refreshAimbotSummary()
+        if aimbotToggle and aimbotToggle.SetSummary then
+            aimbotToggle:SetSummary(formatAimbotSummary())
+        end
+    end
+
+    aimbotToggle = MainTab:CreateToggle({
         Name = "Aimbot",
+        Summary = formatAimbotSummary(),
         Flag = "bedfights_aimbot_enabled",
         CurrentValue = false,
         Callback = function(enabled)
@@ -1614,7 +1631,16 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateDropdown({
+    local aimbotPanel = aimbotToggle and aimbotToggle.CreateConfigPanel and aimbotToggle:CreateConfigPanel({
+        Title = "Aimbot Settings",
+        Tooltip = "Configure Aimbot",
+    }) or nil
+
+    local targetingTarget = aimbotPanel and aimbotPanel:CreateGroup("Targeting") or MainTab
+    local humanizerTarget = aimbotPanel and aimbotPanel:CreateGroup("Humanizer") or MainTab
+    local fovTarget = aimbotPanel and aimbotPanel:CreateGroup("FOV") or MainTab
+
+    targetingTarget:CreateDropdown({
         Name = "Aim Trigger",
         Flag = "bedfights_aimbot_trigger",
         Options = AIMBOT_TRIGGER_OPTIONS,
@@ -1625,11 +1651,12 @@ local function createMainTab()
             if type(picked) == "string" and #picked > 0 then
                 aimbotTriggerMode = picked
                 lockedTargetModel = nil
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateDropdown({
+    targetingTarget:CreateDropdown({
         Name = "Target",
         Flag = "bedfights_aimbot_target",
         Options = AIMBOT_TARGET_OPTIONS,
@@ -1639,11 +1666,12 @@ local function createMainTab()
             local picked = dropdownFirst(value)
             if type(picked) == "string" and #picked > 0 then
                 aimbotTargetPart = picked
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateDropdown({
+    targetingTarget:CreateDropdown({
         Name = "Target Priority",
         Flag = "bedfights_aimbot_priority",
         Options = AIMBOT_PRIORITY_OPTIONS,
@@ -1658,7 +1686,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
+    targetingTarget:CreateToggle({
         Name = "Ignore Behind Objects",
         Flag = "bedfights_aimbot_wall_check",
         CurrentValue = aimbotWallCheck,
@@ -1670,7 +1698,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateToggle({
+    targetingTarget:CreateToggle({
         Name = "Recoil Compensation",
         Flag = "bedfights_aimbot_recoil_comp",
         CurrentValue = aimbotRecoilComp,
@@ -1679,7 +1707,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Aim Smoothness",
         Flag = "bedfights_aimbot_smoothness",
         Range = { 0, 10 },
@@ -1690,11 +1718,12 @@ local function createMainTab()
             local parsed = parseSliderNumber(value)
             if parsed then
                 aimHumanizer.config.smoothness = math.clamp(parsed, 0, 10)
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Max Turn Speed",
         Flag = "bedfights_aimbot_max_turn_speed",
         Range = { 60, 1000 },
@@ -1709,7 +1738,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Target Switch Delay",
         Flag = "bedfights_aimbot_switch_delay",
         Range = { 0, 500 },
@@ -1724,7 +1753,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Aim Micro-Sway",
         Flag = "bedfights_aimbot_micro_sway",
         Range = { 0, 1 },
@@ -1739,7 +1768,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    humanizerTarget:CreateSlider({
         Name = "Aim Deadzone",
         Flag = "bedfights_aimbot_deadzone",
         Range = { 0, 2 },
@@ -1754,7 +1783,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    fovTarget:CreateSlider({
         Name = "FOV Radius",
         Flag = "bedfights_aimbot_fov_radius",
         Range = { 20, 500 },
@@ -1766,11 +1795,12 @@ local function createMainTab()
             if parsed then
                 aimbotFovRadius = math.clamp(parsed, 20, 500)
                 updateFovCircleVisuals()
+                refreshAimbotSummary()
             end
         end,
     })
 
-    MainTab:CreateSlider({
+    fovTarget:CreateSlider({
         Name = "FOV Transparency",
         Flag = "bedfights_aimbot_fov_transparency",
         Range = { 0, 1 },
@@ -1786,7 +1816,7 @@ local function createMainTab()
         end,
     })
 
-    MainTab:CreateSlider({
+    fovTarget:CreateSlider({
         Name = "FOV Line Width",
         Flag = "bedfights_aimbot_fov_line_width",
         Range = { 1, 10 },

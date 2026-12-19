@@ -484,7 +484,7 @@ createLocalPlayerTab(Window, mountNotify, {
 })
 
 -- */  Main Tab  /* --
-do
+local function createMainTab()
     local MainTab = Window:CreateTab("Main", "mountain")
 
     autoSummitEnabled = false
@@ -1981,93 +1981,6 @@ do
     end)
     task.defer(updateAutoSummitCpParagraph)
 
-    MainTab:CreateDropdown({
-        Name = "Auto Summit Mode",
-        Flag = "yahayuk_main_auto_summit_mode",
-        Options = { "Walk", "Teleport" },
-        CurrentOption = { "Walk" },
-        Callback = function(value)
-            local mode = rayfieldDropdownFirst(value)
-            if mode == "Walk" or mode == "Teleport" then
-                autoSummitMode = mode
-            end
-        end,
-    })
-
-    local SummitQtyInput = MainTab:CreateInput({
-        Name = "Qty of summit",
-        Flag = "yahayuk_main_summit_qty",
-        PlaceholderText = "Empty = unlimited",
-        CurrentValue = "",
-        Callback = function(value)
-            summitQty = value
-        end,
-    })
-
-    MainTab:CreateToggle({
-        Name = "Randomize Teleport",
-        Flag = "yahayuk_main_randomize_teleport",
-        CurrentValue = false,
-        Callback = function(enabled)
-            autoSummitRandomizeTeleportDelay = enabled
-        end,
-    })
-
-    MainTab:CreateToggle({
-        Name = "Include failed routes (Walk mode)",
-        Flag = "yahayuk_main_include_failed_routes",
-        CurrentValue = true,
-        Callback = function(enabled)
-            autoSummitIncludeFailedRoutes = enabled
-        end,
-    })
-
-    MainTab:CreateToggle({
-        Name = "Show Tracker (Walk mode)",
-        Flag = "yahayuk_main_show_tracker",
-        CurrentValue = false,
-        Callback = function(enabled)
-            autoSummitShowTracker = enabled
-            if enabled then
-                if autoSummitEnabled and routeTrackerCurrentFrames then
-                    drawRouteTracker(routeTrackerCurrentFrames)
-                end
-            else
-                clearRouteTracker()
-            end
-        end,
-    })
-
-    MainTab:CreateSlider({
-        Name = "Tracker Overlap Sensitivity",
-        Flag = "yahayuk_main_tracker_sensitivity",
-        Range = { 0, 5 },
-        Increment = 0.1,
-        Suffix = "x",
-        CurrentValue = autoSummitTrackerSensitivity,
-        Callback = function(value)
-            autoSummitTrackerSensitivity = tonumber(value) or autoSummitTrackerSensitivity
-            if autoSummitShowTracker and routeTrackerCurrentFrames then
-                drawRouteTracker(routeTrackerCurrentFrames)
-            end
-        end,
-    })
-
-    MainTab:CreateSlider({
-        Name = "Tracker Overlap Detect Distance",
-        Flag = "yahayuk_main_tracker_cell_size",
-        Range = { 1, 15 },
-        Increment = 0.5,
-        Suffix = "studs",
-        CurrentValue = autoSummitTrackerCellSize,
-        Callback = function(value)
-            autoSummitTrackerCellSize = tonumber(value) or autoSummitTrackerCellSize
-            if autoSummitShowTracker and routeTrackerCurrentFrames then
-                drawRouteTracker(routeTrackerCurrentFrames)
-            end
-        end,
-    })
-
     local function onAutoSummitDeath()
         autoSummitRestartFromDeath = true
     end
@@ -2093,8 +2006,19 @@ do
     end
     lpAutoSummit.CharacterAdded:Connect(connectAutoSummitCharacterDied)
 
+    local function formatAutoSummitSummary()
+        local qtyLabel = (type(summitQty) == "string" and summitQty ~= "") and (summitQty .. " runs") or "Unlimited"
+        return tostring(autoSummitMode) .. " · " .. qtyLabel
+    end
+    local function refreshAutoSummitSummary()
+        if autoSummitMainToggle and autoSummitMainToggle.SetSummary then
+            autoSummitMainToggle:SetSummary(formatAutoSummitSummary())
+        end
+    end
+
     autoSummitMainToggle = MainTab:CreateToggle({
         Name = "Auto Summit",
+        Summary = formatAutoSummitSummary(),
         Flag = "yahayuk_main_auto_summit",
         CurrentValue = false,
         Callback = function(enabled)
@@ -2309,6 +2233,102 @@ do
                     autoSummitDeathCheckConn = nil
                 end
             end)
+        end,
+    })
+
+    local autoSummitPanel = autoSummitMainToggle and autoSummitMainToggle.CreateConfigPanel and autoSummitMainToggle:CreateConfigPanel({
+        Title = "Auto Summit Settings",
+        Tooltip = "Configure Auto Summit",
+    }) or nil
+    local summitTarget = autoSummitPanel and autoSummitPanel:CreateGroup("Summit") or MainTab
+    local trackerTarget = autoSummitPanel and autoSummitPanel:CreateGroup("Walk Tracker") or MainTab
+
+    summitTarget:CreateDropdown({
+        Name = "Auto Summit Mode",
+        Flag = "yahayuk_main_auto_summit_mode",
+        Options = { "Walk", "Teleport" },
+        CurrentOption = { "Walk" },
+        Callback = function(value)
+            local mode = rayfieldDropdownFirst(value)
+            if mode == "Walk" or mode == "Teleport" then
+                autoSummitMode = mode
+                refreshAutoSummitSummary()
+            end
+        end,
+    })
+
+    local SummitQtyInput = summitTarget:CreateInput({
+        Name = "Qty of summit",
+        Flag = "yahayuk_main_summit_qty",
+        PlaceholderText = "Empty = unlimited",
+        CurrentValue = "",
+        Callback = function(value)
+            summitQty = value
+            refreshAutoSummitSummary()
+        end,
+    })
+
+    summitTarget:CreateToggle({
+        Name = "Randomize Teleport",
+        Flag = "yahayuk_main_randomize_teleport",
+        CurrentValue = false,
+        Callback = function(enabled)
+            autoSummitRandomizeTeleportDelay = enabled
+        end,
+    })
+
+    summitTarget:CreateToggle({
+        Name = "Include failed routes (Walk mode)",
+        Flag = "yahayuk_main_include_failed_routes",
+        CurrentValue = true,
+        Callback = function(enabled)
+            autoSummitIncludeFailedRoutes = enabled
+        end,
+    })
+
+    trackerTarget:CreateToggle({
+        Name = "Show Tracker (Walk mode)",
+        Flag = "yahayuk_main_show_tracker",
+        CurrentValue = false,
+        Callback = function(enabled)
+            autoSummitShowTracker = enabled
+            if enabled then
+                if autoSummitEnabled and routeTrackerCurrentFrames then
+                    drawRouteTracker(routeTrackerCurrentFrames)
+                end
+            else
+                clearRouteTracker()
+            end
+        end,
+    })
+
+    trackerTarget:CreateSlider({
+        Name = "Tracker Overlap Sensitivity",
+        Flag = "yahayuk_main_tracker_sensitivity",
+        Range = { 0, 5 },
+        Increment = 0.1,
+        Suffix = "x",
+        CurrentValue = autoSummitTrackerSensitivity,
+        Callback = function(value)
+            autoSummitTrackerSensitivity = tonumber(value) or autoSummitTrackerSensitivity
+            if autoSummitShowTracker and routeTrackerCurrentFrames then
+                drawRouteTracker(routeTrackerCurrentFrames)
+            end
+        end,
+    })
+
+    trackerTarget:CreateSlider({
+        Name = "Tracker Overlap Detect Distance",
+        Flag = "yahayuk_main_tracker_cell_size",
+        Range = { 1, 15 },
+        Increment = 0.5,
+        Suffix = "studs",
+        CurrentValue = autoSummitTrackerCellSize,
+        Callback = function(value)
+            autoSummitTrackerCellSize = tonumber(value) or autoSummitTrackerCellSize
+            if autoSummitShowTracker and routeTrackerCurrentFrames then
+                drawRouteTracker(routeTrackerCurrentFrames)
+            end
         end,
     })
 
@@ -2706,38 +2726,11 @@ do
         sendRequestCarryPurgeStaleSelections()
     end
 
-    SendRequestCarryPlayersDropdown = MainTab:CreateDropdown({
-        Name = "To",
-        Flag = "yahayuk_main_send_carry_to",
-        Options = sendRequestCarryDropdownOptions(),
-        CurrentOption = {},
-        MultipleOptions = true,
-        Search = true,
-        Callback = function(selected)
-            if type(selected) == "table" then
-                sendRequestCarrySelected = selected
-            elseif selected then
-                sendRequestCarrySelected = { selected }
-            else
-                sendRequestCarrySelected = {}
-            end
-        end,
-    })
-
-    MainTab:CreateInput({
-        Name = "By Name (additional)",
-        Flag = "yahayuk_main_send_carry_by_name",
-        PlaceholderText = "Display names, e.g. kyazuramoe, FriendName",
-        CurrentValue = "",
-        Callback = function(value)
-            sendRequestCarryAdditionalPlayersText = value or ""
-        end,
-    })
-
     local SendRequestCarryAutoToggle
     local SendRequestCarryAutoNearbyToggle
     SendRequestCarryAutoToggle = MainTab:CreateToggle({
         Name = "Auto Send",
+        Summary = "Configure target players",
         Flag = "yahayuk_main_send_carry_auto",
         CurrentValue = false,
         Callback = function(enabled)
@@ -2772,7 +2765,7 @@ do
                     return sendRequestCarryAutoLoopToken
                 end,
                 sendRequestCarryCollectTargetIds,
-                "No targets — select players and/or add names that match someone in the server"
+                "No targets: select players and/or add names that match someone in the server"
             )
 
             mountNotify({
@@ -2780,6 +2773,39 @@ do
                 Content = "Auto send started",
                 Icon = "check",
             })
+        end,
+    })
+
+    local sendCarryPanel = SendRequestCarryAutoToggle and SendRequestCarryAutoToggle.CreateConfigPanel and SendRequestCarryAutoToggle:CreateConfigPanel({
+        Title = "Auto Send Carry",
+        Tooltip = "Configure Carry Targets",
+    }) or MainTab
+
+    SendRequestCarryPlayersDropdown = sendCarryPanel:CreateDropdown({
+        Name = "To",
+        Flag = "yahayuk_main_send_carry_to",
+        Options = sendRequestCarryDropdownOptions(),
+        CurrentOption = {},
+        MultipleOptions = true,
+        Search = true,
+        Callback = function(selected)
+            if type(selected) == "table" then
+                sendRequestCarrySelected = selected
+            elseif selected then
+                sendRequestCarrySelected = { selected }
+            else
+                sendRequestCarrySelected = {}
+            end
+        end,
+    })
+
+    sendCarryPanel:CreateInput({
+        Name = "By Name (additional)",
+        Flag = "yahayuk_main_send_carry_by_name",
+        PlaceholderText = "Display names, e.g. kyazuramoe, FriendName",
+        CurrentValue = "",
+        Callback = function(value)
+            sendRequestCarryAdditionalPlayersText = value or ""
         end,
     })
 
@@ -3266,6 +3292,7 @@ do
         })
     end
 end
+createMainTab()
 
 -- */  Map Tab  /* --
 do
@@ -3649,7 +3676,7 @@ do
         end)
     end
 
-    MapTab:CreateToggle({
+    local boostFpsToggle = MapTab:CreateToggle({
         Name = "Boost FPS",
         Flag = "yahayuk_map_boost_fps",
         CurrentValue = false,
@@ -3679,7 +3706,12 @@ do
         end,
     })
 
-    MapTab:CreateToggle({
+    local boostFpsPanel = boostFpsToggle and boostFpsToggle.CreateConfigPanel and boostFpsToggle:CreateConfigPanel({
+        Title = "Boost FPS Settings",
+        Tooltip = "Configure Boost FPS",
+    }) or MapTab
+
+    boostFpsPanel:CreateToggle({
         Name = "Boost FPS: part materials (heavy)",
         Flag = "yahayuk_map_boost_fps_materials",
         CurrentValue = false,

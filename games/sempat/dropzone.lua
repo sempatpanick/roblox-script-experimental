@@ -3205,8 +3205,24 @@ local function createAudioTab()
 
     AudioTab:CreateSection("3D Spatial Audio")
 
-    AudioTab:CreateToggle({
+    local audioToggle
+    local function formatAudioSummary()
+        return string.format(
+            "%s · %s · Gain %.2fx",
+            tostring(cfg.engine),
+            tostring(cfg.listenerMode),
+            tonumber(cfg.masterGain) or 1
+        )
+    end
+    local function refreshAudioSummary()
+        if audioToggle and audioToggle.SetSummary then
+            audioToggle:SetSummary(formatAudioSummary())
+        end
+    end
+
+    audioToggle = AudioTab:CreateToggle({
         Name = "Enable 3D Spatial Audio",
+        Summary = formatAudioSummary(),
         Flag = "dropzone_audio_enabled",
         CurrentValue = false,
         Callback = function(enabled)
@@ -3239,13 +3255,23 @@ local function createAudioTab()
                 end
                 mountNotify({
                     Title = "3D Spatial Audio",
-                    Content = "Disabled — restored default Dropzone audio",
+                    Content = "Disabled: restored default Dropzone audio",
                 })
             end
         end,
     })
 
-    AudioTab:CreateDropdown({
+    local audioPanel = audioToggle and audioToggle.CreateConfigPanel and audioToggle:CreateConfigPanel({
+        Title = "3D Spatial Audio Settings",
+        Tooltip = "Configure 3D Spatial Audio",
+    }) or nil
+
+    local engineTarget = audioPanel and audioPanel:CreateGroup("Engine") or AudioTab
+    local sourcesTarget = audioPanel and audioPanel:CreateGroup("Sources") or AudioTab
+    local cueingTarget = audioPanel and audioPanel:CreateGroup("360° Cueing") or AudioTab
+    local mixTarget = audioPanel and audioPanel:CreateGroup("Mix") or AudioTab
+
+    engineTarget:CreateDropdown({
         Name = "Spatial Engine",
         Flag = "dropzone_audio_engine",
         Options = { "HRTF 360 (Audio API)", "Enhanced Legacy (3D EQ)" },
@@ -3255,6 +3281,7 @@ local function createAudioTab()
             local picked = dropdownFirst(option)
             if type(picked) == "string" and picked ~= cfg.engine then
                 cfg.engine = picked
+                refreshAudioSummary()
                 if cfg.enabled and spatialCtrl then
                     spatialCtrl.start()
                 end
@@ -3262,7 +3289,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateDropdown({
+    engineTarget:CreateDropdown({
         Name = "Listener Mode",
         Flag = "dropzone_audio_listener_mode",
         Options = { "Head + Camera Look", "Camera", "Character Head" },
@@ -3272,6 +3299,7 @@ local function createAudioTab()
             local picked = dropdownFirst(option)
             if type(picked) == "string" then
                 cfg.listenerMode = picked
+                refreshAudioSummary()
                 if cfg.enabled and spatialCtrl then
                     spatialCtrl.syncLegacyListener(true)
                 end
@@ -3279,7 +3307,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateToggle({
+    engineTarget:CreateToggle({
         Name = "Acoustic Simulation (Experimental)",
         Flag = "dropzone_audio_acoustic_sim",
         CurrentValue = cfg.acousticSim,
@@ -3291,9 +3319,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSection("Sound Sources")
-
-    AudioTab:CreateToggle({
+    sourcesTarget:CreateToggle({
         Name = "Enhance Footsteps (Point + Floor 3D)",
         Flag = "dropzone_audio_footsteps",
         CurrentValue = cfg.footsteps,
@@ -3305,7 +3331,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateToggle({
+    sourcesTarget:CreateToggle({
         Name = "Enhance Gunshots (Near & Distant 360°)",
         Flag = "dropzone_audio_gunshots",
         CurrentValue = cfg.gunshots,
@@ -3314,7 +3340,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateToggle({
+    sourcesTarget:CreateToggle({
         Name = "Enhance World & Combat SFX",
         Flag = "dropzone_audio_world_sfx",
         CurrentValue = cfg.worldSfx,
@@ -3323,9 +3349,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSection("360° Realism & Cueing")
-
-    AudioTab:CreateToggle({
+    cueingTarget:CreateToggle({
         Name = "Front / Behind Pinna Cueing",
         Flag = "dropzone_audio_front_back",
         CurrentValue = cfg.frontBackCue,
@@ -3337,7 +3361,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateToggle({
+    cueingTarget:CreateToggle({
         Name = "Above / Below Floor Cueing",
         Flag = "dropzone_audio_elevation",
         CurrentValue = cfg.elevationCue,
@@ -3346,7 +3370,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateToggle({
+    cueingTarget:CreateToggle({
         Name = "Live Smooth Wall Occlusion",
         Flag = "dropzone_audio_occlusion",
         CurrentValue = cfg.liveOcclusion,
@@ -3355,7 +3379,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateToggle({
+    cueingTarget:CreateToggle({
         Name = "Distance Air Absorption",
         Flag = "dropzone_audio_air_absorption",
         CurrentValue = cfg.airAbsorption,
@@ -3367,7 +3391,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    cueingTarget:CreateSlider({
         Name = "360° Cue Strength",
         Flag = "dropzone_audio_cue_strength",
         Range = { 0, 2 },
@@ -3385,7 +3409,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    cueingTarget:CreateSlider({
         Name = "Footstep Min Distance",
         Flag = "dropzone_audio_footstep_min_dist",
         Range = { 1, 12 },
@@ -3403,7 +3427,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    cueingTarget:CreateSlider({
         Name = "Footstep Range Scale",
         Flag = "dropzone_audio_footstep_range_scale",
         Range = { 0.5, 2.0 },
@@ -3418,9 +3442,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSection("Mix & Clarity")
-
-    AudioTab:CreateSlider({
+    mixTarget:CreateSlider({
         Name = "Master Spatial Gain",
         Flag = "dropzone_audio_master_gain",
         Range = { 0.25, 2.5 },
@@ -3431,11 +3453,12 @@ local function createAudioTab()
             local parsed = parseSliderNumber(value)
             if parsed then
                 cfg.masterGain = math.clamp(parsed, 0.25, 2.5)
+                refreshAudioSummary()
             end
         end,
     })
 
-    AudioTab:CreateSlider({
+    mixTarget:CreateSlider({
         Name = "Enemy Footsteps Boost",
         Flag = "dropzone_audio_enemy_footstep_gain",
         Range = { 0.5, 3.0 },
@@ -3450,7 +3473,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    mixTarget:CreateSlider({
         Name = "Team Footsteps Volume",
         Flag = "dropzone_audio_team_footstep_gain",
         Range = { 0, 1.5 },
@@ -3468,7 +3491,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    mixTarget:CreateSlider({
         Name = "Own Footsteps Volume",
         Flag = "dropzone_audio_own_footstep_gain",
         Range = { 0, 1.5 },
@@ -3486,7 +3509,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    mixTarget:CreateSlider({
         Name = "Gunshots Gain",
         Flag = "dropzone_audio_gunshot_gain",
         Range = { 0.25, 2.0 },
@@ -3501,7 +3524,7 @@ local function createAudioTab()
         end,
     })
 
-    AudioTab:CreateSlider({
+    mixTarget:CreateSlider({
         Name = "World & Combat SFX Gain",
         Flag = "dropzone_audio_world_gain",
         Range = { 0.25, 2.0 },
@@ -3642,9 +3665,21 @@ local function createSocksTab()
 
     SocksTab:CreateSection("Socks ESP")
 
-    SocksTab:CreateToggle({
+    local socksEspToggle
+    local function formatSocksSummary()
+        local filterText = cfg.espGoldenOnly and "Golden only" or "All socks"
+        local distText = cfg.espMaxDistance >= 4000 and "Map-wide" or (tostring(math.floor(cfg.espMaxDistance + 0.5)) .. " st")
+        return filterText .. " · " .. distText
+    end
+    local function refreshSocksSummary()
+        if socksEspToggle and socksEspToggle.SetSummary then
+            socksEspToggle:SetSummary(formatSocksSummary())
+        end
+    end
+
+    socksEspToggle = SocksTab:CreateToggle({
         Name = "Enable Socks ESP",
-        Content = "Shows all spawned socks across the map (Red = Normal, Gold = Golden 10x)",
+        Summary = formatSocksSummary(),
         Flag = "dropzone_socks_esp_enabled",
         CurrentValue = cfg.espEnabled,
         Callback = function(enabled)
@@ -3658,7 +3693,12 @@ local function createSocksTab()
         end,
     })
 
-    SocksTab:CreateToggle({
+    local socksPanel = socksEspToggle and socksEspToggle.CreateConfigPanel and socksEspToggle:CreateConfigPanel({
+        Title = "Socks ESP Settings",
+        Tooltip = "Configure Socks ESP",
+    }) or SocksTab
+
+    socksPanel:CreateToggle({
         Name = "Show Socks on Radar",
         Content = "Shows sock positions on Minimap & Full Map (Mint = Normal, Gold = Golden 10x)",
         Flag = "dropzone_socks_radar_enabled",
@@ -3674,19 +3714,20 @@ local function createSocksTab()
         end,
     })
 
-    SocksTab:CreateToggle({
+    socksPanel:CreateToggle({
         Name = "ESP Golden Socks Only",
         Flag = "dropzone_socks_esp_golden_only",
         CurrentValue = cfg.espGoldenOnly,
         Callback = function(enabled)
             cfg.espGoldenOnly = enabled == true
+            refreshSocksSummary()
             if socksCtrl and type(socksCtrl.refreshRadar) == "function" then
                 socksCtrl.refreshRadar()
             end
         end,
     })
 
-    SocksTab:CreateToggle({
+    socksPanel:CreateToggle({
         Name = "ESP Show Distance",
         Flag = "dropzone_socks_esp_distance",
         CurrentValue = cfg.espShowDistance,
@@ -3695,7 +3736,7 @@ local function createSocksTab()
         end,
     })
 
-    SocksTab:CreateSlider({
+    socksPanel:CreateSlider({
         Name = "ESP Max Distance",
         Content = "Set to 4000 for unlimited map-wide range",
         Flag = "dropzone_socks_esp_max_dist",
@@ -3707,6 +3748,7 @@ local function createSocksTab()
             local parsed = parseSliderNumber(value)
             if parsed then
                 cfg.espMaxDistance = math.clamp(parsed, 100, 4000)
+                refreshSocksSummary()
             end
         end,
     })
