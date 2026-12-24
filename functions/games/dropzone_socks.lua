@@ -75,7 +75,11 @@ local function isSockFieldObject(obj)
 		and type(obj._Count) == "number"
 end
 
-local function findSockFieldInUpvalues(fn, maxDepth, visited)
+local function isPopulatedSockField(obj)
+	return isSockFieldObject(obj) and (obj._Count > 0 or next(obj._Socks) ~= nil)
+end
+
+local function findSockFieldInUpvalues(fn, maxDepth, visited, fallbackOut)
 	if type(fn) ~= "function" or maxDepth <= 0 then
 		return nil
 	end
@@ -94,10 +98,14 @@ local function findSockFieldInUpvalues(fn, maxDepth, visited)
 		return nil
 	end
 	for _, val in pairs(ups) do
-		if isSockFieldObject(val) then
+		if isPopulatedSockField(val) then
 			return val
+		elseif isSockFieldObject(val) then
+			if fallbackOut and not fallbackOut.field then
+				fallbackOut.field = val
+			end
 		elseif type(val) == "function" and maxDepth > 1 then
-			local found = findSockFieldInUpvalues(val, maxDepth - 1, visited)
+			local found = findSockFieldInUpvalues(val, maxDepth - 1, visited, fallbackOut)
 			if found then
 				return found
 			end
@@ -117,6 +125,7 @@ local function createController(config, callbacks)
 	local lastFieldProbe = 0
 	local mirrorSocks = {}
 	local remoteConn = nil
+	local matchResetConn = nil
 	local cachedSocks = {}
 	local cachedSocksAt = 0
 	local sockFieldModCache = nil
@@ -179,55 +188,66 @@ local function createController(config, callbacks)
 	end
 
 	local function ensureRemoteListener()
-		if remoteConn then
-			return
-		end
-		local remote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "ChristmasSocks" })
-		if not (remote and remote:IsA("RemoteEvent")) then
-			return
-		end
-		remoteConn = remote.OnClientEvent:Connect(function(msg)
-			if type(msg) ~= "table" then
-				return
+		if not remoteConn then
+			local remote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "ChristmasSocks" })
+			if remote and remote:IsA("RemoteEvent") then
+				remoteConn = remote.OnClientEvent:Connect(function(msg)
+					if type(msg) ~= "table" then
+						return
+					end
+					if msg.Kind == "Field" then
+						table.clear(mirrorSocks)
+						cachedSocksAt = 0
+						radarLastUpdate = 0
+						for _, entry in ipairs(decodeSockData(msg.Data)) do
+							if entry.Uid ~= nil and typeof(entry.Position) == "Vector3" then
+								mirrorSocks[entry.Uid] = entry
+							end
+						end
+					elseif msg.Kind == "Added" then
+						cachedSocksAt = 0
+						radarLastUpdate = 0
+						for _, entry in ipairs(decodeSockData(msg.Data)) do
+							if entry.Uid ~= nil and typeof(entry.Position) == "Vector3" then
+								mirrorSocks[entry.Uid] = entry
+							end
+						end
+					elseif msg.Kind == "Removed" then
+						cachedSocksAt = 0
+						radarLastUpdate = 0
+						if type(msg.Uids) == "table" then
+							for _, uid in ipairs(msg.Uids) do
+								mirrorSocks[uid] = nil
+							end
+						end
+					end
+				end)
 			end
-			if msg.Kind == "Field" then
-				table.clear(mirrorSocks)
-				cachedSocksAt = 0
-				radarLastUpdate = 0
-				for _, entry in ipairs(decodeSockData(msg.Data)) do
-					if entry.Uid ~= nil and typeof(entry.Position) == "Vector3" then
-						mirrorSocks[entry.Uid] = entry
-					end
-				end
-			elseif msg.Kind == "Added" then
-				cachedSocksAt = 0
-				radarLastUpdate = 0
-				for _, entry in ipairs(decodeSockData(msg.Data)) do
-					if entry.Uid ~= nil and typeof(entry.Position) == "Vector3" then
-						mirrorSocks[entry.Uid] = entry
-					end
-				end
-			elseif msg.Kind == "Removed" then
-				cachedSocksAt = 0
-				radarLastUpdate = 0
-				if type(msg.Uids) == "table" then
-					for _, uid in ipairs(msg.Uids) do
-						mirrorSocks[uid] = nil
-					end
-				end
+		end
+
+		if not matchResetConn then
+			local resetRemote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "MatchReset" })
+			if resetRemote and resetRemote:IsA("RemoteEvent") then
+				matchResetConn = resetRemote.OnClientEvent:Connect(function()
+					table.clear(mirrorSocks)
+					cachedSocksAt = 0
+					radarLastUpdate = 0
+				end)
 			end
-		end)
+		end
 	end
 
 	local function probeLiveSockField(force)
-		if isSockFieldObject(liveSockField) then
+		if isPopulatedSockField(liveSockField) then
 			return liveSockField
 		end
 		local now = os.clock()
 		if not force and (now - lastFieldProbe) < 2 then
-			return nil
+			return isSockFieldObject(liveSockField) and liveSockField or nil
 		end
 		lastFieldProbe = now
+
+		local fallback = { field = isSockFieldObject(liveSockField) and liveSockField or nil }
 
 		local remote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "ChristmasSocks" })
 		if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
@@ -235,10 +255,39 @@ local function createController(config, callbacks)
 			if okConns and type(conns) == "table" then
 				for _, conn in ipairs(conns) do
 					local fn = conn and (conn.Function or conn.Func)
-					local found = findSockFieldInUpvalues(fn, 3)
+					local found = findSockFieldInUpvalues(fn, 4, nil, fallback)
 					if found then
 						liveSockField = found
 						return liveSockField
+					end
+				end
+			end
+		end
+
+		-- Also probe RunService.Heartbeat (ChristmasClientService wraps step in Profiled.wrap).
+		if type(getconnections) == "function" then
+			local okHb, hbConns = pcall(getconnections, RunService.Heartbeat)
+			if okHb and type(hbConns) == "table" then
+				for _, conn in ipairs(hbConns) do
+					local fn = conn and (conn.Function or conn.Func)
+					local found = findSockFieldInUpvalues(fn, 4, nil, fallback)
+					if found then
+						liveSockField = found
+						return liveSockField
+					end
+				end
+			end
+		end
+
+		if type(getgc) == "function" then
+			local okGc, gcList = pcall(getgc, true)
+			if okGc and type(gcList) == "table" then
+				for _, obj in ipairs(gcList) do
+					if isPopulatedSockField(obj) and type(obj.All) == "function" then
+						liveSockField = obj
+						return liveSockField
+					elseif not fallback.field and isSockFieldObject(obj) and type(obj.All) == "function" then
+						fallback.field = obj
 					end
 				end
 			end
@@ -252,7 +301,7 @@ local function createController(config, callbacks)
 			if okSvc and type(svc) == "table" then
 				for _, fn in pairs(svc) do
 					if type(fn) == "function" then
-						local found = findSockFieldInUpvalues(fn, 3)
+						local found = findSockFieldInUpvalues(fn, 4, nil, fallback)
 						if found then
 							liveSockField = found
 							return liveSockField
@@ -262,16 +311,9 @@ local function createController(config, callbacks)
 			end
 		end
 
-		if type(getgc) == "function" then
-			local okGc, gcList = pcall(getgc, true)
-			if okGc and type(gcList) == "table" then
-				for _, obj in ipairs(gcList) do
-					if isSockFieldObject(obj) and type(obj.All) == "function" then
-						liveSockField = obj
-						return liveSockField
-					end
-				end
-			end
+		if fallback.field then
+			liveSockField = fallback.field
+			return liveSockField
 		end
 
 		return nil
@@ -898,6 +940,10 @@ local function createController(config, callbacks)
 		if remoteConn then
 			remoteConn:Disconnect()
 			remoteConn = nil
+		end
+		if matchResetConn then
+			matchResetConn:Disconnect()
+			matchResetConn = nil
 		end
 	end
 

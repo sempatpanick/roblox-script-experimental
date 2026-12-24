@@ -98,19 +98,36 @@ local function looksLikeLootMap(tbl)
 		return false
 	end
 	local checked = 0
+	local matches = 0
 	for k, v in pairs(tbl) do
 		checked = checked + 1
-		if type(k) == "number" and type(v) == "table" and type(v.itemId) == "string" and typeof(v.pos) == "Vector3" then
-			return true
+		if type(k) == "number"
+			and type(v) == "table"
+			and v.uid == k
+			and type(v.bucket) == "number"
+			and type(v.itemId) == "string"
+			and typeof(v.pos) == "Vector3"
+		then
+			matches = matches + 1
+		else
+			return false
 		end
 		if checked >= 8 then
 			break
 		end
 	end
-	return false
+	return matches > 0
 end
 
-local function findLootMapInUpvalues(fn, maxDepth, visited, acceptFirstEmptyTable)
+local function countTableEntries(tbl)
+	local n = 0
+	for _ in pairs(tbl) do
+		n = n + 1
+	end
+	return n
+end
+
+local function findLootMapInUpvalues(fn, maxDepth, visited, fallbackOut)
 	if type(fn) ~= "function" or maxDepth <= 0 then
 		return nil
 	end
@@ -139,17 +156,73 @@ local function findLootMapInUpvalues(fn, maxDepth, visited, acceptFirstEmptyTabl
 				return val
 			end
 		elseif type(val) == "function" and maxDepth > 1 then
-			local found = findLootMapInUpvalues(val, maxDepth - 1, visited, false)
+			local found = findLootMapInUpvalues(val, maxDepth - 1, visited, nil)
 			if found then
 				return found
 			end
 		end
 	end
 
-	if acceptFirstEmptyTable and tableCount == 1 and type(singleTable) == "table" then
-		return singleTable
+	if fallbackOut and not fallbackOut.tbl and tableCount == 1 and type(singleTable) == "table" then
+		fallbackOut.tbl = singleTable
 	end
 
+	return nil
+end
+
+local function looksLikeSupplyMap(tbl)
+	if type(tbl) ~= "table" then
+		return false
+	end
+	local checked = 0
+	local matches = 0
+	for k, v in pairs(tbl) do
+		checked = checked + 1
+		if type(k) == "number"
+			and type(v) == "table"
+			and v.id == k
+			and typeof(v.pos) == "Vector3"
+			and type(v.landed) == "boolean"
+		then
+			matches = matches + 1
+		else
+			return false
+		end
+		if checked >= 8 then
+			break
+		end
+	end
+	return matches > 0
+end
+
+local function findSupplyMapInUpvalues(fn, maxDepth, visited)
+	if type(fn) ~= "function" or maxDepth <= 0 then
+		return nil
+	end
+	local getupvaluesFn = (debug and debug.getupvalues) or getupvalues
+	if type(getupvaluesFn) ~= "function" then
+		return nil
+	end
+	visited = visited or {}
+	if visited[fn] then
+		return nil
+	end
+	visited[fn] = true
+
+	local ok, ups = pcall(getupvaluesFn, fn)
+	if not ok or type(ups) ~= "table" then
+		return nil
+	end
+	for _, val in pairs(ups) do
+		if type(val) == "table" and looksLikeSupplyMap(val) then
+			return val
+		elseif type(val) == "function" and maxDepth > 1 then
+			local found = findSupplyMapInUpvalues(val, maxDepth - 1, visited)
+			if found then
+				return found
+			end
+		end
+	end
 	return nil
 end
 
@@ -203,6 +276,8 @@ local function createController(config)
 
 	local supplyMarkersMod = nil
 	local lastSupplyModProbe = 0
+	local liveSupplyTable = nil
+	local lastSupplyTableProbe = 0
 	local supplyChangedConn = nil
 	local mirrorSupplyDrops = {}
 	local supplyRemoteConn = nil
@@ -340,15 +415,71 @@ local function createController(config)
 	end
 
 	local function probeLiveLootTable(force)
-		if type(liveLootTable) == "table" then
+		if type(liveLootTable) == "table" and looksLikeLootMap(liveLootTable) then
 			return liveLootTable
 		end
 		local now = os.clock()
 		if not force and (now - lastLootProbe) < 2 then
-			return nil
+			return type(liveLootTable) == "table" and liveLootTable or nil
 		end
 		lastLootProbe = now
 
+		local fallback = { tbl = type(liveLootTable) == "table" and liveLootTable or nil }
+
+		-- 1. Live LootSync.OnClientEvent connection (always points to the running game's loot map).
+		local lootRemote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "LootSync" })
+		if lootRemote and lootRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
+			local okConns, conns = pcall(getconnections, lootRemote.OnClientEvent)
+			if okConns and type(conns) == "table" then
+				for _, conn in ipairs(conns) do
+					local fn = conn and (conn.Function or conn.Func)
+					local found = findLootMapInUpvalues(fn, 4, nil, nil)
+					if found then
+						liveLootTable = found
+						return liveLootTable
+					end
+				end
+			end
+		end
+
+		-- 2. Live RunService.Heartbeat connection (LootClientService wraps step in Profiled.wrap).
+		if type(getconnections) == "function" then
+			local okHb, hbConns = pcall(getconnections, RunService.Heartbeat)
+			if okHb and type(hbConns) == "table" then
+				for _, conn in ipairs(hbConns) do
+					local fn = conn and (conn.Function or conn.Func)
+					local found = findLootMapInUpvalues(fn, 4, nil, nil)
+					if found then
+						liveLootTable = found
+						return liveLootTable
+					end
+				end
+			end
+		end
+
+		-- 3. GC scan fallback: pick the largest table matching the master uid->entry loot dictionary.
+		if type(getgc) == "function" then
+			local okGc, gcList = pcall(getgc, true)
+			if okGc and type(gcList) == "table" then
+				local bestTbl = nil
+				local bestCount = 0
+				for _, obj in ipairs(gcList) do
+					if obj ~= mirrorLoot and looksLikeLootMap(obj) then
+						local cnt = countTableEntries(obj)
+						if cnt > bestCount then
+							bestCount = cnt
+							bestTbl = obj
+						end
+					end
+				end
+				if bestTbl then
+					liveLootTable = bestTbl
+					return liveLootTable
+				end
+			end
+		end
+
+		-- 4. ModuleScript require fallback (keep empty single-table fallback only if nothing populated exists yet).
 		local lootSvcScript = resolveRelocatedPath({
 			"Systems", "Gameplay", "LootSystem", "SystemPackage", "LootClientService",
 		})
@@ -356,8 +487,7 @@ local function createController(config)
 			local okSvc, svc = pcall(require, lootSvcScript)
 			if okSvc and type(svc) == "table" then
 				if type(svc.getEntry) == "function" then
-					-- LootClientService.getEntry(uid) only captures the live loot dictionary u12.
-					local found = findLootMapInUpvalues(svc.getEntry, 1, nil, true)
+					local found = findLootMapInUpvalues(svc.getEntry, 1, nil, fallback)
 					if found then
 						liveLootTable = found
 						return liveLootTable
@@ -365,7 +495,7 @@ local function createController(config)
 				end
 				for _, fn in pairs(svc) do
 					if type(fn) == "function" then
-						local found = findLootMapInUpvalues(fn, 2, nil, false)
+						local found = findLootMapInUpvalues(fn, 3, nil, nil)
 						if found then
 							liveLootTable = found
 							return liveLootTable
@@ -375,16 +505,34 @@ local function createController(config)
 			end
 		end
 
-		local lootRemote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "LootSync" })
-		if lootRemote and lootRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
-			local okConns, conns = pcall(getconnections, lootRemote.OnClientEvent)
+		if fallback.tbl then
+			liveLootTable = fallback.tbl
+			return liveLootTable
+		end
+
+		return nil
+	end
+
+	local function probeLiveSupplyTable(force)
+		if type(liveSupplyTable) == "table" and looksLikeSupplyMap(liveSupplyTable) then
+			return liveSupplyTable
+		end
+		local now = os.clock()
+		if not force and (now - lastSupplyTableProbe) < 2 then
+			return type(liveSupplyTable) == "table" and liveSupplyTable or nil
+		end
+		lastSupplyTableProbe = now
+
+		local supplyRemote = resolveRelocatedPath({ "Utilities", "Net", "Remotes", "SupplyMarker" })
+		if supplyRemote and supplyRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
+			local okConns, conns = pcall(getconnections, supplyRemote.OnClientEvent)
 			if okConns and type(conns) == "table" then
 				for _, conn in ipairs(conns) do
 					local fn = conn and (conn.Function or conn.Func)
-					local found = findLootMapInUpvalues(fn, 3, nil, false)
+					local found = findSupplyMapInUpvalues(fn, 4, nil)
 					if found then
-						liveLootTable = found
-						return liveLootTable
+						liveSupplyTable = found
+						return liveSupplyTable
 					end
 				end
 			end
@@ -517,13 +665,12 @@ local function createController(config)
 			local markerDrops = {}
 			local seenIds = {}
 
-			local supplyMod = resolveSupplyMarkersMod(forceProbe)
-			if supplyMod then
-				local okList, list = pcall(supplyMod.list)
-				if okList and type(list) == "table" then
-					for id, entry in pairs(list) do
-						if type(entry) == "table" and typeof(entry.pos) == "Vector3" then
-							local keyId = entry.id or id
+			local liveSupply = probeLiveSupplyTable(forceProbe)
+			if type(liveSupply) == "table" then
+				for id, entry in pairs(liveSupply) do
+					if type(entry) == "table" and typeof(entry.pos) == "Vector3" then
+						local keyId = entry.id or id
+						if not seenIds[keyId] then
 							seenIds[keyId] = true
 							table.insert(markerDrops, {
 								id = keyId,
@@ -532,6 +679,28 @@ local function createController(config)
 								empty = false,
 								model = nil,
 							})
+						end
+					end
+				end
+			end
+
+			local supplyMod = resolveSupplyMarkersMod(forceProbe)
+			if supplyMod then
+				local okList, list = pcall(supplyMod.list)
+				if okList and type(list) == "table" then
+					for id, entry in pairs(list) do
+						if type(entry) == "table" and typeof(entry.pos) == "Vector3" then
+							local keyId = entry.id or id
+							if not seenIds[keyId] then
+								seenIds[keyId] = true
+								table.insert(markerDrops, {
+									id = keyId,
+									pos = entry.pos,
+									landed = entry.landed == true,
+									empty = false,
+									model = nil,
+								})
+							end
 						end
 					end
 				end
