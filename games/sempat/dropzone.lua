@@ -3070,8 +3070,1031 @@ local function createEspTab()
             end
         end
     end)
+
+    local function setupThreatHudSection()
+        local hudCfg = {
+            includeBots = false,
+            aimWarnEnabled = false,
+            aimWarnRange = 550,
+            aimWarnAngle = 12,
+            aimWarnWallCheck = true,
+            aimWarnWeaponOnly = true,
+            aimWarnSound = true,
+            arrowsEnabled = false,
+            arrowsOffscreenOnly = true,
+            arrowsRadius = 160,
+            arrowsMaxDist = 450,
+            arrowsShowDistance = true,
+            grenadeEnabled = false,
+            grenadeMaxDist = 220,
+            grenadeIncludeSmoke = false,
+            grenadeHighlight = true,
+            infoTagsEnabled = false,
+            infoTagsMaxDist = 800,
+            infoTagsWeapon = true,
+            infoTagsGear = true,
+            infoTagsDistance = true,
+        }
+
+        local hudMod = nil
+        local hudCtrl = nil
+        local loadingHud = false
+
+        local function loadThreatHudMod()
+            if hudMod then
+                return hudMod
+            end
+
+            local loadFn = shared.__sempatpanick_load_function_module
+            if type(loadFn) == "function" then
+                local okMod, mod = pcall(loadFn, "games/dropzone_threat_hud")
+                if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                    hudMod = mod
+                    return mod
+                end
+            end
+
+            local okReq, mod = pcall(function()
+                return require("../../functions/games/dropzone_threat_hud")
+            end)
+            if okReq and type(mod) == "table" and type(mod.create) == "function" then
+                hudMod = mod
+                return mod
+            end
+
+            local okHttp, source = pcall(function()
+                return game:HttpGet(baseURL .. "/functions/games/dropzone_threat_hud.lua")
+            end)
+            if not okHttp or type(source) ~= "string" or #source < 32 then
+                warn("[Dropzone Threat HUD] HttpGet failed:", tostring(source))
+                return nil
+            end
+
+            source = stripSourceBom(source)
+            local compile = loadstring or load
+            if type(compile) ~= "function" then
+                warn("[Dropzone Threat HUD] loadstring/load unavailable")
+                return nil
+            end
+
+            local chunk, compileErr = compile(source, "functions/games/dropzone_threat_hud")
+            if type(chunk) ~= "function" then
+                warn("[Dropzone Threat HUD] compile failed:", tostring(compileErr))
+                return nil
+            end
+
+            local okRun, loaded = pcall(chunk)
+            if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+                warn("[Dropzone Threat HUD] module execute failed:", tostring(loaded))
+                return nil
+            end
+
+            hudMod = loaded
+            return loaded
+        end
+
+        local function ensureHudCtrl()
+            if hudCtrl then
+                return hudCtrl
+            end
+            if loadingHud then
+                local waitStart = os.clock()
+                while loadingHud and (os.clock() - waitStart) < 8 do
+                    task.wait(0.05)
+                end
+                return hudCtrl
+            end
+
+            loadingHud = true
+            local mod = loadThreatHudMod()
+            if mod then
+                local okNew, ctrl = pcall(mod.create, hudCfg, {
+                    resolveLocalCharacter = resolveLocalCharacter,
+                    resolvePlayerCharacter = resolveDropzonePlayerCharacter,
+                })
+                if okNew and type(ctrl) == "table" then
+                    hudCtrl = ctrl
+                else
+                    warn("[Dropzone Threat HUD] controller init failed:", tostring(ctrl))
+                end
+            end
+            loadingHud = false
+            return hudCtrl
+        end
+
+        local function syncThreatHud()
+            task.spawn(function()
+                local ctrl = ensureHudCtrl()
+                if ctrl and type(ctrl.sync) == "function" then
+                    ctrl.sync()
+                end
+            end)
+        end
+
+        EspTab:CreateSection("Threat & Combat HUD")
+
+        -- 1. Enemy Aiming-at-You Warning
+        local aimWarnToggle
+        local function formatAimWarnSummary()
+            return string.format(
+                "%d st · %d° cone · %s",
+                math.floor(hudCfg.aimWarnRange + 0.5),
+                math.floor(hudCfg.aimWarnAngle + 0.5),
+                hudCfg.aimWarnWallCheck and "LOS" or "Through walls"
+            )
+        end
+        local function refreshAimWarnSummary()
+            if aimWarnToggle and aimWarnToggle.SetSummary then
+                aimWarnToggle:SetSummary(formatAimWarnSummary())
+            end
+        end
+
+        aimWarnToggle = EspTab:CreateToggle({
+            Name = "Enemy Aiming-at-You Warning",
+            Summary = formatAimWarnSummary(),
+            Flag = "dropzone_hud_aim_warn",
+            CurrentValue = hudCfg.aimWarnEnabled,
+            Callback = function(enabled)
+                hudCfg.aimWarnEnabled = enabled == true
+                syncThreatHud()
+            end,
+        })
+
+        local aimWarnPanel = aimWarnToggle and aimWarnToggle.CreateConfigPanel and aimWarnToggle:CreateConfigPanel({
+            Title = "Aim Warning Settings",
+            Tooltip = "Configure Aim Warning",
+        }) or EspTab
+
+        aimWarnPanel:CreateSlider({
+            Name = "Max Warning Range",
+            Flag = "dropzone_hud_aim_warn_range",
+            Range = { 100, 1500 },
+            Increment = 25,
+            Suffix = " st",
+            CurrentValue = hudCfg.aimWarnRange,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    hudCfg.aimWarnRange = math.clamp(parsed, 100, 1500)
+                    refreshAimWarnSummary()
+                end
+            end,
+        })
+
+        aimWarnPanel:CreateSlider({
+            Name = "Aim Cone Angle",
+            Flag = "dropzone_hud_aim_warn_angle",
+            Range = { 4, 30 },
+            Increment = 1,
+            Suffix = "°",
+            CurrentValue = hudCfg.aimWarnAngle,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    hudCfg.aimWarnAngle = math.clamp(parsed, 4, 30)
+                    refreshAimWarnSummary()
+                end
+            end,
+        })
+
+        aimWarnPanel:CreateToggle({
+            Name = "Require Line of Sight",
+            Flag = "dropzone_hud_aim_warn_los",
+            CurrentValue = hudCfg.aimWarnWallCheck,
+            Callback = function(enabled)
+                hudCfg.aimWarnWallCheck = enabled == true
+                refreshAimWarnSummary()
+            end,
+        })
+
+        aimWarnPanel:CreateToggle({
+            Name = "Only When Holding Weapon",
+            Flag = "dropzone_hud_aim_warn_weapon_only",
+            CurrentValue = hudCfg.aimWarnWeaponOnly,
+            Callback = function(enabled)
+                hudCfg.aimWarnWeaponOnly = enabled == true
+            end,
+        })
+
+        aimWarnPanel:CreateToggle({
+            Name = "Play Alert Ping Sound",
+            Flag = "dropzone_hud_aim_warn_sound",
+            CurrentValue = hudCfg.aimWarnSound,
+            Callback = function(enabled)
+                hudCfg.aimWarnSound = enabled == true
+            end,
+        })
+
+        -- 2. Off-Screen Threat Arrows
+        local arrowsToggle
+        local function formatArrowsSummary()
+            return string.format(
+                "%s · %dpx ring · %d st",
+                hudCfg.arrowsOffscreenOnly and "Off-screen" or "360° all",
+                math.floor(hudCfg.arrowsRadius + 0.5),
+                math.floor(hudCfg.arrowsMaxDist + 0.5)
+            )
+        end
+        local function refreshArrowsSummary()
+            if arrowsToggle and arrowsToggle.SetSummary then
+                arrowsToggle:SetSummary(formatArrowsSummary())
+            end
+        end
+
+        arrowsToggle = EspTab:CreateToggle({
+            Name = "Off-Screen Threat Arrows",
+            Summary = formatArrowsSummary(),
+            Flag = "dropzone_hud_threat_arrows",
+            CurrentValue = hudCfg.arrowsEnabled,
+            Callback = function(enabled)
+                hudCfg.arrowsEnabled = enabled == true
+                syncThreatHud()
+            end,
+        })
+
+        local arrowsPanel = arrowsToggle and arrowsToggle.CreateConfigPanel and arrowsToggle:CreateConfigPanel({
+            Title = "Threat Arrows Settings",
+            Tooltip = "Configure Threat Arrows",
+        }) or EspTab
+
+        arrowsPanel:CreateToggle({
+            Name = "Off-Screen Enemies Only",
+            Flag = "dropzone_hud_arrows_offscreen_only",
+            CurrentValue = hudCfg.arrowsOffscreenOnly,
+            Callback = function(enabled)
+                hudCfg.arrowsOffscreenOnly = enabled == true
+                refreshArrowsSummary()
+            end,
+        })
+
+        arrowsPanel:CreateSlider({
+            Name = "Ring Radius",
+            Flag = "dropzone_hud_arrows_radius",
+            Range = { 80, 320 },
+            Increment = 10,
+            Suffix = "px",
+            CurrentValue = hudCfg.arrowsRadius,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    hudCfg.arrowsRadius = math.clamp(parsed, 80, 320)
+                    refreshArrowsSummary()
+                end
+            end,
+        })
+
+        arrowsPanel:CreateSlider({
+            Name = "Max Arrow Distance",
+            Flag = "dropzone_hud_arrows_max_dist",
+            Range = { 100, 1500 },
+            Increment = 25,
+            Suffix = " st",
+            CurrentValue = hudCfg.arrowsMaxDist,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    hudCfg.arrowsMaxDist = math.clamp(parsed, 100, 1500)
+                    refreshArrowsSummary()
+                end
+            end,
+        })
+
+        arrowsPanel:CreateToggle({
+            Name = "Show Distance on Arrows",
+            Flag = "dropzone_hud_arrows_show_dist",
+            CurrentValue = hudCfg.arrowsShowDistance,
+            Callback = function(enabled)
+                hudCfg.arrowsShowDistance = enabled == true
+            end,
+        })
+
+        -- 3. Live Grenade / Throwable Warning
+        local grenadeToggle
+        local function formatGrenadeSummary()
+            return string.format(
+                "%d st · %s",
+                math.floor(hudCfg.grenadeMaxDist + 0.5),
+                hudCfg.grenadeIncludeSmoke and "All throwables" or "Frag/Molotov/Stun"
+            )
+        end
+        local function refreshGrenadeSummary()
+            if grenadeToggle and grenadeToggle.SetSummary then
+                grenadeToggle:SetSummary(formatGrenadeSummary())
+            end
+        end
+
+        grenadeToggle = EspTab:CreateToggle({
+            Name = "Live Grenade & Throwable Warning",
+            Summary = formatGrenadeSummary(),
+            Flag = "dropzone_hud_grenade_warn",
+            CurrentValue = hudCfg.grenadeEnabled,
+            Callback = function(enabled)
+                hudCfg.grenadeEnabled = enabled == true
+                syncThreatHud()
+            end,
+        })
+
+        local grenadePanel = grenadeToggle and grenadeToggle.CreateConfigPanel and grenadeToggle:CreateConfigPanel({
+            Title = "Grenade Warning Settings",
+            Tooltip = "Configure Grenade Warning",
+        }) or EspTab
+
+        grenadePanel:CreateSlider({
+            Name = "Max Detection Range",
+            Flag = "dropzone_hud_grenade_max_dist",
+            Range = { 60, 600 },
+            Increment = 20,
+            Suffix = " st",
+            CurrentValue = hudCfg.grenadeMaxDist,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    hudCfg.grenadeMaxDist = math.clamp(parsed, 60, 600)
+                    refreshGrenadeSummary()
+                end
+            end,
+        })
+
+        grenadePanel:CreateToggle({
+            Name = "Include Smoke Grenades",
+            Flag = "dropzone_hud_grenade_smoke",
+            CurrentValue = hudCfg.grenadeIncludeSmoke,
+            Callback = function(enabled)
+                hudCfg.grenadeIncludeSmoke = enabled == true
+                refreshGrenadeSummary()
+            end,
+        })
+
+        grenadePanel:CreateToggle({
+            Name = "3D Highlight Throwables",
+            Flag = "dropzone_hud_grenade_highlight",
+            CurrentValue = hudCfg.grenadeHighlight,
+            Callback = function(enabled)
+                hudCfg.grenadeHighlight = enabled == true
+            end,
+        })
+
+        -- 4. Enemy Info Tags (HP, Knocked, Armor/Helmet, Weapon)
+        local infoTagsToggle
+        local function formatInfoTagsSummary()
+            return string.format(
+                "HP · %s · %d st",
+                (hudCfg.infoTagsWeapon and hudCfg.infoTagsGear) and "Weapon + Gear"
+                    or (hudCfg.infoTagsWeapon and "Weapon" or (hudCfg.infoTagsGear and "Gear" or "Minimal")),
+                math.floor(hudCfg.infoTagsMaxDist + 0.5)
+            )
+        end
+        local function refreshInfoTagsSummary()
+            if infoTagsToggle and infoTagsToggle.SetSummary then
+                infoTagsToggle:SetSummary(formatInfoTagsSummary())
+            end
+        end
+
+        infoTagsToggle = EspTab:CreateToggle({
+            Name = "Enemy Info Tags (HP / Gear / Weapon)",
+            Summary = formatInfoTagsSummary(),
+            Flag = "dropzone_hud_info_tags",
+            CurrentValue = hudCfg.infoTagsEnabled,
+            Callback = function(enabled)
+                hudCfg.infoTagsEnabled = enabled == true
+                syncThreatHud()
+            end,
+        })
+
+        local infoPanel = infoTagsToggle and infoTagsToggle.CreateConfigPanel and infoTagsToggle:CreateConfigPanel({
+            Title = "Enemy Info Tag Settings",
+            Tooltip = "Configure Enemy Info Tags",
+        }) or EspTab
+
+        infoPanel:CreateSlider({
+            Name = "Max Tag Distance",
+            Flag = "dropzone_hud_info_max_dist",
+            Range = { 100, 2000 },
+            Increment = 50,
+            Suffix = " st",
+            CurrentValue = hudCfg.infoTagsMaxDist,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    hudCfg.infoTagsMaxDist = math.clamp(parsed, 100, 2000)
+                    refreshInfoTagsSummary()
+                end
+            end,
+        })
+
+        infoPanel:CreateToggle({
+            Name = "Show Equipped Weapon",
+            Flag = "dropzone_hud_info_weapon",
+            CurrentValue = hudCfg.infoTagsWeapon,
+            Callback = function(enabled)
+                hudCfg.infoTagsWeapon = enabled == true
+                refreshInfoTagsSummary()
+            end,
+        })
+
+        infoPanel:CreateToggle({
+            Name = "Show Helmet & Vest Tier",
+            Flag = "dropzone_hud_info_gear",
+            CurrentValue = hudCfg.infoTagsGear,
+            Callback = function(enabled)
+                hudCfg.infoTagsGear = enabled == true
+                refreshInfoTagsSummary()
+            end,
+        })
+
+        infoPanel:CreateToggle({
+            Name = "Show Distance",
+            Flag = "dropzone_hud_info_distance",
+            CurrentValue = hudCfg.infoTagsDistance,
+            Callback = function(enabled)
+                hudCfg.infoTagsDistance = enabled == true
+            end,
+        })
+
+        EspTab:CreateToggle({
+            Name = "Threat HUD Include Bots",
+            Content = "Applies to Aim Warning, Threat Arrows, and Enemy Info Tags",
+            Flag = "dropzone_hud_include_bots",
+            CurrentValue = hudCfg.includeBots,
+            Callback = function(enabled)
+                hudCfg.includeBots = enabled == true
+            end,
+        })
+    end
+    setupThreatHudSection()
 end
 createEspTab()
+
+-- */  Visuals & Performance Tab  /* --
+local function createVisualsTab()
+    local VisualsTab = Window:CreateTab("Visuals", "sun")
+
+    local vCfg = {
+        noFog = false,
+        noSnow = false,
+        brightDaylight = false,
+        clockTime = 14,
+        reduceFoliage = false,
+        foliageTransparency = 0.85,
+        disableStreamOcclusion = false,
+        viewDistanceOverride = false,
+        viewDistance = 1500,
+        disableFarView = false,
+        disableClouds = false,
+        lowTextures = false,
+        lowParticles = false,
+        fovEnabled = false,
+        baseFov = 95,
+        adsZoomBoost = 1.0,
+        spotZoomEnabled = false,
+        spotZoomKey = "V",
+        spotZoomFov = 30,
+    }
+
+    local visualsMod = nil
+    local visualsCtrl = nil
+    local loadingVisuals = false
+    local applyingPreset = false
+
+    local function dropdownFirst(valueOrTable)
+        if type(valueOrTable) == "table" then
+            return valueOrTable[1]
+        end
+        return valueOrTable
+    end
+
+    local function parseSliderNumber(value)
+        local n = tonumber(value)
+        if not n and type(value) == "table" then
+            n = tonumber(value[1])
+        end
+        return n
+    end
+
+    local function loadVisualsMod()
+        if visualsMod then
+            return visualsMod
+        end
+
+        local loadFn = shared.__sempatpanick_load_function_module
+        if type(loadFn) == "function" then
+            local okMod, mod = pcall(loadFn, "games/dropzone_visuals")
+            if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                visualsMod = mod
+                return mod
+            end
+        end
+
+        local okReq, mod = pcall(function()
+            return require("../../functions/games/dropzone_visuals")
+        end)
+        if okReq and type(mod) == "table" and type(mod.create) == "function" then
+            visualsMod = mod
+            return mod
+        end
+
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/games/dropzone_visuals.lua")
+        end)
+        if not okHttp or type(source) ~= "string" or #source < 32 then
+            warn("[Dropzone Visuals] HttpGet failed:", tostring(source))
+            return nil
+        end
+
+        source = stripSourceBom(source)
+        local compile = loadstring or load
+        if type(compile) ~= "function" then
+            warn("[Dropzone Visuals] loadstring/load unavailable")
+            return nil
+        end
+
+        local chunk, compileErr = compile(source, "functions/games/dropzone_visuals")
+        if type(chunk) ~= "function" then
+            warn("[Dropzone Visuals] compile failed:", tostring(compileErr))
+            return nil
+        end
+
+        local okRun, loaded = pcall(chunk)
+        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+            warn("[Dropzone Visuals] module execute failed:", tostring(loaded))
+            return nil
+        end
+
+        visualsMod = loaded
+        return loaded
+    end
+
+    local function ensureVisualsCtrl()
+        if visualsCtrl then
+            return visualsCtrl
+        end
+        if loadingVisuals then
+            local waitStart = os.clock()
+            while loadingVisuals and (os.clock() - waitStart) < 8 do
+                task.wait(0.05)
+            end
+            return visualsCtrl
+        end
+
+        loadingVisuals = true
+        local mod = loadVisualsMod()
+        if mod then
+            local okNew, ctrl = pcall(mod.create, vCfg)
+            if okNew and type(ctrl) == "table" then
+                visualsCtrl = ctrl
+            else
+                warn("[Dropzone Visuals] controller init failed:", tostring(ctrl))
+            end
+        end
+        loadingVisuals = false
+        return visualsCtrl
+    end
+
+    local function applyVisuals()
+        if applyingPreset then
+            return
+        end
+        task.spawn(function()
+            local ctrl = ensureVisualsCtrl()
+            if ctrl and type(ctrl.applyAll) == "function" then
+                ctrl.applyAll()
+            end
+        end)
+    end
+
+    local uiHandles = {}
+    local function setHandleValue(handle, value)
+        if handle and type(handle.Set) == "function" then
+            pcall(handle.Set, handle, value)
+        end
+    end
+
+    VisualsTab:CreateSection("Quick Presets")
+
+    VisualsTab:CreateButton({
+        Name = "Preset: Spotting Clarity",
+        Content = "No fog/snow/shadows, bright daylight, thin foliage, StreamSight un-occlude & max view distance",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureVisualsCtrl()
+                if not ctrl then
+                    return
+                end
+                applyingPreset = true
+                ctrl.applyPreset("Spotting Clarity")
+                setHandleValue(uiHandles.noFog, vCfg.noFog)
+                setHandleValue(uiHandles.noSnow, vCfg.noSnow)
+                setHandleValue(uiHandles.brightDaylight, vCfg.brightDaylight)
+                setHandleValue(uiHandles.clockTime, vCfg.clockTime)
+                setHandleValue(uiHandles.reduceFoliage, vCfg.reduceFoliage)
+                setHandleValue(uiHandles.foliageTransparency, vCfg.foliageTransparency)
+                setHandleValue(uiHandles.disableStreamOcclusion, vCfg.disableStreamOcclusion)
+                setHandleValue(uiHandles.viewDistanceOverride, vCfg.viewDistanceOverride)
+                setHandleValue(uiHandles.viewDistance, vCfg.viewDistance)
+                setHandleValue(uiHandles.disableFarView, vCfg.disableFarView)
+                setHandleValue(uiHandles.disableClouds, vCfg.disableClouds)
+                setHandleValue(uiHandles.lowTextures, vCfg.lowTextures)
+                setHandleValue(uiHandles.lowParticles, vCfg.lowParticles)
+                applyingPreset = false
+                mountNotify({
+                    Title = "Visuals Preset",
+                    Content = "Applied Spotting Clarity preset",
+                })
+            end)
+        end,
+    })
+
+    VisualsTab:CreateButton({
+        Name = "Preset: Max FPS",
+        Content = "Low textures, no shadows/clouds/snow/fog, hide foliage clutter & reduced particles",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureVisualsCtrl()
+                if not ctrl then
+                    return
+                end
+                applyingPreset = true
+                ctrl.applyPreset("Max FPS")
+                setHandleValue(uiHandles.noFog, vCfg.noFog)
+                setHandleValue(uiHandles.noSnow, vCfg.noSnow)
+                setHandleValue(uiHandles.brightDaylight, vCfg.brightDaylight)
+                setHandleValue(uiHandles.reduceFoliage, vCfg.reduceFoliage)
+                setHandleValue(uiHandles.foliageTransparency, vCfg.foliageTransparency)
+                setHandleValue(uiHandles.disableStreamOcclusion, vCfg.disableStreamOcclusion)
+                setHandleValue(uiHandles.viewDistanceOverride, vCfg.viewDistanceOverride)
+                setHandleValue(uiHandles.viewDistance, vCfg.viewDistance)
+                setHandleValue(uiHandles.disableFarView, vCfg.disableFarView)
+                setHandleValue(uiHandles.disableClouds, vCfg.disableClouds)
+                setHandleValue(uiHandles.lowTextures, vCfg.lowTextures)
+                setHandleValue(uiHandles.lowParticles, vCfg.lowParticles)
+                applyingPreset = false
+                mountNotify({
+                    Title = "Visuals Preset",
+                    Content = "Applied Max FPS preset",
+                })
+            end)
+        end,
+    })
+
+    VisualsTab:CreateButton({
+        Name = "Preset: Default (Restore)",
+        Content = "Restores original Dropzone lighting, fog, snow, foliage, and render settings",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureVisualsCtrl()
+                if not ctrl then
+                    return
+                end
+                applyingPreset = true
+                ctrl.applyPreset("Default")
+                setHandleValue(uiHandles.noFog, false)
+                setHandleValue(uiHandles.noSnow, false)
+                setHandleValue(uiHandles.brightDaylight, false)
+                setHandleValue(uiHandles.reduceFoliage, false)
+                setHandleValue(uiHandles.disableStreamOcclusion, false)
+                setHandleValue(uiHandles.viewDistanceOverride, false)
+                setHandleValue(uiHandles.disableFarView, false)
+                setHandleValue(uiHandles.disableClouds, false)
+                setHandleValue(uiHandles.lowTextures, false)
+                setHandleValue(uiHandles.lowParticles, false)
+                applyingPreset = false
+                mountNotify({
+                    Title = "Visuals Preset",
+                    Content = "Restored default Dropzone visuals",
+                })
+            end)
+        end,
+    })
+
+    VisualsTab:CreateSection("Visibility Enhancers")
+
+    uiHandles.noFog = VisualsTab:CreateToggle({
+        Name = "Remove Fog & Haze",
+        Content = "Clears Atmosphere density/haze/glare and distance fog",
+        Flag = "dropzone_vis_no_fog",
+        CurrentValue = vCfg.noFog,
+        Callback = function(enabled)
+            vCfg.noFog = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.noSnow = VisualsTab:CreateToggle({
+        Name = "Disable Snowfall",
+        Content = "Pauses Dropzone's ChristmasSnowfall particles",
+        Flag = "dropzone_vis_no_snow",
+        CurrentValue = vCfg.noSnow,
+        Callback = function(enabled)
+            vCfg.noSnow = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    local daylightToggle
+    local function formatDaylightSummary()
+        return string.format("Clock %02d:00 · No shadows / tint", math.floor(vCfg.clockTime + 0.5))
+    end
+    daylightToggle = VisualsTab:CreateToggle({
+        Name = "Bright Daylight & No Dark Shadows",
+        Summary = formatDaylightSummary(),
+        Flag = "dropzone_vis_bright_daylight",
+        CurrentValue = vCfg.brightDaylight,
+        Callback = function(enabled)
+            vCfg.brightDaylight = enabled == true
+            applyVisuals()
+        end,
+    })
+    uiHandles.brightDaylight = daylightToggle
+
+    local daylightPanel = daylightToggle and daylightToggle.CreateConfigPanel and daylightToggle:CreateConfigPanel({
+        Title = "Daylight Settings",
+        Tooltip = "Configure Daylight",
+    }) or VisualsTab
+
+    uiHandles.clockTime = daylightPanel:CreateSlider({
+        Name = "Time of Day",
+        Flag = "dropzone_vis_clock_time",
+        Range = { 6, 18 },
+        Increment = 0.5,
+        Suffix = "h",
+        CurrentValue = vCfg.clockTime,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                vCfg.clockTime = math.clamp(parsed, 6, 18)
+                if daylightToggle and daylightToggle.SetSummary then
+                    daylightToggle:SetSummary(formatDaylightSummary())
+                end
+                if vCfg.brightDaylight then
+                    applyVisuals()
+                end
+            end
+        end,
+    })
+
+    local foliageToggle
+    local function formatFoliageSummary()
+        return string.format("Fade %.0f%% · Short grass", (tonumber(vCfg.foliageTransparency) or 0.85) * 100)
+    end
+    foliageToggle = VisualsTab:CreateToggle({
+        Name = "Reduce Foliage Clutter",
+        Summary = formatFoliageSummary(),
+        Flag = "dropzone_vis_reduce_foliage",
+        CurrentValue = vCfg.reduceFoliage,
+        Callback = function(enabled)
+            vCfg.reduceFoliage = enabled == true
+            applyVisuals()
+        end,
+    })
+    uiHandles.reduceFoliage = foliageToggle
+
+    local foliagePanel = foliageToggle and foliageToggle.CreateConfigPanel and foliageToggle:CreateConfigPanel({
+        Title = "Foliage Settings",
+        Tooltip = "Configure Foliage Clutter",
+    }) or VisualsTab
+
+    uiHandles.foliageTransparency = foliagePanel:CreateSlider({
+        Name = "Foliage Fade Transparency",
+        Content = "Keeps solid tree trunks intact; 1.0 hides leaves/bushes completely",
+        Flag = "dropzone_vis_foliage_alpha",
+        Range = { 0.3, 1.0 },
+        Increment = 0.05,
+        Suffix = "",
+        CurrentValue = vCfg.foliageTransparency,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                vCfg.foliageTransparency = math.clamp(parsed, 0.3, 1.0)
+                if foliageToggle and foliageToggle.SetSummary then
+                    foliageToggle:SetSummary(formatFoliageSummary())
+                end
+                if vCfg.reduceFoliage then
+                    applyVisuals()
+                end
+            end
+        end,
+    })
+
+    VisualsTab:CreateSection("StreamSight & Render Performance")
+
+    uiHandles.disableStreamOcclusion = VisualsTab:CreateToggle({
+        Name = "Disable StreamSight Enemy Occlusion",
+        Content = "Prevents StreamSightClientService from hiding distant enemies behind occlusion boxes",
+        Flag = "dropzone_vis_disable_occlusion",
+        CurrentValue = vCfg.disableStreamOcclusion,
+        Callback = function(enabled)
+            vCfg.disableStreamOcclusion = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    local viewDistToggle
+    local function formatViewDistSummary()
+        return string.format("%d studs", math.floor(vCfg.viewDistance + 0.5))
+    end
+    viewDistToggle = VisualsTab:CreateToggle({
+        Name = "Override Player View Distance",
+        Summary = formatViewDistSummary(),
+        Flag = "dropzone_vis_view_dist_override",
+        CurrentValue = vCfg.viewDistanceOverride,
+        Callback = function(enabled)
+            vCfg.viewDistanceOverride = enabled == true
+            applyVisuals()
+        end,
+    })
+    uiHandles.viewDistanceOverride = viewDistToggle
+
+    local viewDistPanel = viewDistToggle and viewDistToggle.CreateConfigPanel and viewDistToggle:CreateConfigPanel({
+        Title = "View Distance Settings",
+        Tooltip = "Configure View Distance",
+    }) or VisualsTab
+
+    uiHandles.viewDistance = viewDistPanel:CreateSlider({
+        Name = "Player View Distance",
+        Flag = "dropzone_vis_view_distance",
+        Range = { 300, 2000 },
+        Increment = 50,
+        Suffix = " st",
+        CurrentValue = vCfg.viewDistance,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                vCfg.viewDistance = math.clamp(parsed, 300, 2000)
+                if viewDistToggle and viewDistToggle.SetSummary then
+                    viewDistToggle:SetSummary(formatViewDistSummary())
+                end
+                if vCfg.viewDistanceOverride then
+                    applyVisuals()
+                end
+            end
+        end,
+    })
+
+    uiHandles.disableFarView = VisualsTab:CreateToggle({
+        Name = "Hide FarView Plane Tiles",
+        Content = "Hides GraphicsClientService FarViewFX overlay during drop/freefall",
+        Flag = "dropzone_vis_disable_farview",
+        CurrentValue = vCfg.disableFarView,
+        Callback = function(enabled)
+            vCfg.disableFarView = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.disableClouds = VisualsTab:CreateToggle({
+        Name = "Disable Sky Clouds",
+        Flag = "dropzone_vis_disable_clouds",
+        CurrentValue = vCfg.disableClouds,
+        Callback = function(enabled)
+            vCfg.disableClouds = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.lowTextures = VisualsTab:CreateToggle({
+        Name = "Force Low Textures (FPS Boost)",
+        Content = "Activates Dropzone's built-in 128px LowTextures material pass",
+        Flag = "dropzone_vis_low_textures",
+        CurrentValue = vCfg.lowTextures,
+        Callback = function(enabled)
+            vCfg.lowTextures = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.lowParticles = VisualsTab:CreateToggle({
+        Name = "Reduced Combat Particles",
+        Flag = "dropzone_vis_low_particles",
+        CurrentValue = vCfg.lowParticles,
+        Callback = function(enabled)
+            vCfg.lowParticles = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    VisualsTab:CreateSection("Camera FOV & Zoom Booster")
+
+    local fovToggle
+    local function formatFovSummary()
+        return string.format("Base %d° · ADS %.2fx", math.floor(vCfg.baseFov + 0.5), tonumber(vCfg.adsZoomBoost) or 1)
+    end
+    local function refreshFovSummary()
+        if fovToggle and fovToggle.SetSummary then
+            fovToggle:SetSummary(formatFovSummary())
+        end
+    end
+
+    fovToggle = VisualsTab:CreateToggle({
+        Name = "Camera FOV Override",
+        Summary = formatFovSummary(),
+        Content = "Overrides non-ADS FOV while preserving scope/optic zoom",
+        Flag = "dropzone_vis_fov_enabled",
+        CurrentValue = vCfg.fovEnabled,
+        Callback = function(enabled)
+            vCfg.fovEnabled = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    local fovPanel = fovToggle and fovToggle.CreateConfigPanel and fovToggle:CreateConfigPanel({
+        Title = "Camera FOV & Zoom",
+        Tooltip = "Configure FOV & ADS Zoom",
+    }) or VisualsTab
+
+    fovPanel:CreateSlider({
+        Name = "Base FOV",
+        Flag = "dropzone_vis_base_fov",
+        Range = { 65, 120 },
+        Increment = 1,
+        Suffix = "°",
+        CurrentValue = vCfg.baseFov,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                vCfg.baseFov = math.clamp(parsed, 65, 120)
+                refreshFovSummary()
+                applyVisuals()
+            end
+        end,
+    })
+
+    fovPanel:CreateSlider({
+        Name = "ADS / Scope Zoom Multiplier",
+        Content = "Extra zoom multiplier while scoped/ADS (1.0x = game default)",
+        Flag = "dropzone_vis_ads_zoom_boost",
+        Range = { 1.0, 2.5 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = vCfg.adsZoomBoost,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                vCfg.adsZoomBoost = math.clamp(parsed, 1.0, 2.5)
+                refreshFovSummary()
+                applyVisuals()
+            end
+        end,
+    })
+
+    local spotZoomToggle
+    local function formatSpotZoomSummary()
+        return string.format("Hold [%s] · %d° FOV", tostring(vCfg.spotZoomKey), math.floor(vCfg.spotZoomFov + 0.5))
+    end
+    local function refreshSpotZoomSummary()
+        if spotZoomToggle and spotZoomToggle.SetSummary then
+            spotZoomToggle:SetSummary(formatSpotZoomSummary())
+        end
+    end
+
+    spotZoomToggle = VisualsTab:CreateToggle({
+        Name = "Spotting Binocular Zoom",
+        Summary = formatSpotZoomSummary(),
+        Content = "Hold key to zoom in anytime for long-range spotting",
+        Flag = "dropzone_vis_spot_zoom",
+        CurrentValue = vCfg.spotZoomEnabled,
+        Callback = function(enabled)
+            vCfg.spotZoomEnabled = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    local spotPanel = spotZoomToggle and spotZoomToggle.CreateConfigPanel and spotZoomToggle:CreateConfigPanel({
+        Title = "Spotting Zoom Settings",
+        Tooltip = "Configure Spotting Zoom",
+    }) or VisualsTab
+
+    spotPanel:CreateDropdown({
+        Name = "Hold Key",
+        Flag = "dropzone_vis_spot_zoom_key",
+        Options = { "V", "C", "Z", "X", "LeftAlt", "B" },
+        CurrentOption = { vCfg.spotZoomKey },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" and #picked > 0 then
+                vCfg.spotZoomKey = picked
+                refreshSpotZoomSummary()
+            end
+        end,
+    })
+
+    spotPanel:CreateSlider({
+        Name = "Zoom FOV",
+        Flag = "dropzone_vis_spot_zoom_fov",
+        Range = { 10, 55 },
+        Increment = 1,
+        Suffix = "°",
+        CurrentValue = vCfg.spotZoomFov,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                vCfg.spotZoomFov = math.clamp(parsed, 10, 55)
+                refreshSpotZoomSummary()
+            end
+        end,
+    })
+end
+createVisualsTab()
 
 -- */  Audio Tab  /* --
 local function createAudioTab()
@@ -3768,6 +4791,390 @@ local function createSocksTab()
     end)
 end
 createSocksTab()
+
+-- */  Lobby & Auto-Claim Tab  /* --
+local function createLobbyTab()
+    local LobbyTab = Window:CreateTab("Lobby", "trophy")
+
+    local lCfg = {
+        autoClaim = false,
+        autoReady = false,
+        autoReadyDelay = 3,
+        autoExitMatch = false,
+        autoExitDelay = 4,
+        autoExitOnlyOnFinal = true,
+        autoDmRematch = false,
+        prefMode = "Squad",
+        prefPerspective = "TPP",
+        prefFill = true,
+        prefMap = "KOBALT",
+    }
+
+    local lobbyMod = nil
+    local lobbyCtrl = nil
+    local loadingLobby = false
+
+    local function dropdownFirst(valueOrTable)
+        if type(valueOrTable) == "table" then
+            return valueOrTable[1]
+        end
+        return valueOrTable
+    end
+
+    local function parseSliderNumber(value)
+        local n = tonumber(value)
+        if not n and type(value) == "table" then
+            n = tonumber(value[1])
+        end
+        return n
+    end
+
+    local function loadLobbyMod()
+        if lobbyMod then
+            return lobbyMod
+        end
+
+        local loadFn = shared.__sempatpanick_load_function_module
+        if type(loadFn) == "function" then
+            local okMod, mod = pcall(loadFn, "games/dropzone_lobby")
+            if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                lobbyMod = mod
+                return mod
+            end
+        end
+
+        local okReq, mod = pcall(function()
+            return require("../../functions/games/dropzone_lobby")
+        end)
+        if okReq and type(mod) == "table" and type(mod.create) == "function" then
+            lobbyMod = mod
+            return mod
+        end
+
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/games/dropzone_lobby.lua")
+        end)
+        if not okHttp or type(source) ~= "string" or #source < 32 then
+            warn("[Dropzone Lobby] HttpGet failed:", tostring(source))
+            return nil
+        end
+
+        source = stripSourceBom(source)
+        local compile = loadstring or load
+        if type(compile) ~= "function" then
+            warn("[Dropzone Lobby] loadstring/load unavailable")
+            return nil
+        end
+
+        local chunk, compileErr = compile(source, "functions/games/dropzone_lobby")
+        if type(chunk) ~= "function" then
+            warn("[Dropzone Lobby] compile failed:", tostring(compileErr))
+            return nil
+        end
+
+        local okRun, loaded = pcall(chunk)
+        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+            warn("[Dropzone Lobby] module execute failed:", tostring(loaded))
+            return nil
+        end
+
+        lobbyMod = loaded
+        return loaded
+    end
+
+    local function ensureLobbyCtrl()
+        if lobbyCtrl then
+            return lobbyCtrl
+        end
+        if loadingLobby then
+            local waitStart = os.clock()
+            while loadingLobby and (os.clock() - waitStart) < 8 do
+                task.wait(0.05)
+            end
+            return lobbyCtrl
+        end
+
+        loadingLobby = true
+        local mod = loadLobbyMod()
+        if mod then
+            local okNew, ctrl = pcall(mod.create, lCfg, {
+                notify = mountNotify,
+            })
+            if okNew and type(ctrl) == "table" then
+                lobbyCtrl = ctrl
+            else
+                warn("[Dropzone Lobby] controller init failed:", tostring(ctrl))
+            end
+        end
+        loadingLobby = false
+        return lobbyCtrl
+    end
+
+    local function syncLobby()
+        task.spawn(function()
+            local ctrl = ensureLobbyCtrl()
+            if ctrl and type(ctrl.sync) == "function" then
+                ctrl.sync()
+            end
+        end)
+    end
+
+    LobbyTab:CreateSection("Auto-Claim & Quests")
+
+    LobbyTab:CreateToggle({
+        Name = "Auto-Claim Free Rewards & Sync Quests",
+        Content = "Claims eligible Community rewards and syncs Season/Quest/Christmas/Rank state in Lobby (never spends currency)",
+        Flag = "dropzone_lobby_auto_claim",
+        CurrentValue = lCfg.autoClaim,
+        Callback = function(enabled)
+            lCfg.autoClaim = enabled == true
+            syncLobby()
+        end,
+    })
+
+    LobbyTab:CreateButton({
+        Name = "Claim & Sync Now",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureLobbyCtrl()
+                if ctrl and type(ctrl.claimAllNow) == "function" then
+                    ctrl.claimAllNow(false)
+                end
+            end)
+        end,
+    })
+
+    LobbyTab:CreateButton({
+        Name = "Show Quest Progress Summary",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureLobbyCtrl()
+                if ctrl and type(ctrl.showQuestSummary) == "function" then
+                    ctrl.showQuestSummary()
+                end
+            end)
+        end,
+    })
+
+    LobbyTab:CreateSection("Quick Requeue & Match Flow")
+
+    local autoReadyToggle
+    local function formatAutoReadySummary()
+        return string.format("Delay %ds in Lobby", math.floor(lCfg.autoReadyDelay + 0.5))
+    end
+    autoReadyToggle = LobbyTab:CreateToggle({
+        Name = "Auto Ready in Lobby (Quick Requeue)",
+        Summary = formatAutoReadySummary(),
+        Flag = "dropzone_lobby_auto_ready",
+        CurrentValue = lCfg.autoReady,
+        Callback = function(enabled)
+            lCfg.autoReady = enabled == true
+            syncLobby()
+        end,
+    })
+
+    local readyPanel = autoReadyToggle and autoReadyToggle.CreateConfigPanel and autoReadyToggle:CreateConfigPanel({
+        Title = "Auto Ready Settings",
+        Tooltip = "Configure Auto Ready",
+    }) or LobbyTab
+
+    readyPanel:CreateSlider({
+        Name = "Auto Ready Delay",
+        Flag = "dropzone_lobby_auto_ready_delay",
+        Range = { 1, 15 },
+        Increment = 1,
+        Suffix = "s",
+        CurrentValue = lCfg.autoReadyDelay,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                lCfg.autoReadyDelay = math.clamp(parsed, 1, 15)
+                if autoReadyToggle and autoReadyToggle.SetSummary then
+                    autoReadyToggle:SetSummary(formatAutoReadySummary())
+                end
+            end
+        end,
+    })
+
+    local autoExitToggle
+    local function formatAutoExitSummary()
+        return string.format(
+            "Delay %ds · %s",
+            math.floor(lCfg.autoExitDelay + 0.5),
+            lCfg.autoExitOnlyOnFinal and "Final results" or "On elimination"
+        )
+    end
+    autoExitToggle = LobbyTab:CreateToggle({
+        Name = "Auto Return to Lobby After Match",
+        Summary = formatAutoExitSummary(),
+        Flag = "dropzone_lobby_auto_exit",
+        CurrentValue = lCfg.autoExitMatch,
+        Callback = function(enabled)
+            lCfg.autoExitMatch = enabled == true
+            syncLobby()
+        end,
+    })
+
+    local exitPanel = autoExitToggle and autoExitToggle.CreateConfigPanel and autoExitToggle:CreateConfigPanel({
+        Title = "Auto Exit Settings",
+        Tooltip = "Configure Auto Exit",
+    }) or LobbyTab
+
+    exitPanel:CreateSlider({
+        Name = "Exit Delay",
+        Flag = "dropzone_lobby_auto_exit_delay",
+        Range = { 1, 15 },
+        Increment = 1,
+        Suffix = "s",
+        CurrentValue = lCfg.autoExitDelay,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                lCfg.autoExitDelay = math.clamp(parsed, 1, 15)
+                if autoExitToggle and autoExitToggle.SetSummary then
+                    autoExitToggle:SetSummary(formatAutoExitSummary())
+                end
+            end
+        end,
+    })
+
+    exitPanel:CreateToggle({
+        Name = "Only on Final Results",
+        Content = "Wait until squad elimination / match end instead of exiting while teammates are alive",
+        Flag = "dropzone_lobby_auto_exit_final_only",
+        CurrentValue = lCfg.autoExitOnlyOnFinal,
+        Callback = function(enabled)
+            lCfg.autoExitOnlyOnFinal = enabled == true
+            if autoExitToggle and autoExitToggle.SetSummary then
+                autoExitToggle:SetSummary(formatAutoExitSummary())
+            end
+        end,
+    })
+
+    LobbyTab:CreateToggle({
+        Name = "Auto Deathmatch Rematch",
+        Flag = "dropzone_lobby_auto_dm_rematch",
+        CurrentValue = lCfg.autoDmRematch,
+        Callback = function(enabled)
+            lCfg.autoDmRematch = enabled == true
+            syncLobby()
+        end,
+    })
+
+    LobbyTab:CreateButton({
+        Name = "Ready Up Now",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureLobbyCtrl()
+                if ctrl and type(ctrl.readyNow) == "function" then
+                    local ok = ctrl.readyNow()
+                    mountNotify({
+                        Title = "Dropzone Lobby",
+                        Content = ok and "Sent Ready request" or "LobbyAction remote unavailable here",
+                    })
+                end
+            end)
+        end,
+    })
+
+    LobbyTab:CreateButton({
+        Name = "Exit Match to Lobby Now",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureLobbyCtrl()
+                if ctrl and type(ctrl.exitMatchNow) == "function" then
+                    ctrl.exitMatchNow()
+                    mountNotify({
+                        Title = "Dropzone Lobby",
+                        Content = "Exiting to Lobby...",
+                    })
+                end
+            end)
+        end,
+    })
+
+    LobbyTab:CreateSection("Lobby Match Setup")
+
+    LobbyTab:CreateDropdown({
+        Name = "Mode",
+        Flag = "dropzone_lobby_mode",
+        Options = { "Solo", "Duo", "Squad" },
+        CurrentOption = { lCfg.prefMode },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" and #picked > 0 then
+                lCfg.prefMode = picked
+            end
+        end,
+    })
+
+    LobbyTab:CreateDropdown({
+        Name = "Perspective",
+        Flag = "dropzone_lobby_perspective",
+        Options = { "TPP", "FPP" },
+        CurrentOption = { lCfg.prefPerspective },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" and #picked > 0 then
+                lCfg.prefPerspective = picked
+            end
+        end,
+    })
+
+    LobbyTab:CreateDropdown({
+        Name = "Map",
+        Flag = "dropzone_lobby_map",
+        Options = { "KOBALT", "MOST" },
+        CurrentOption = { lCfg.prefMap },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" and #picked > 0 then
+                lCfg.prefMap = picked
+            end
+        end,
+    })
+
+    LobbyTab:CreateToggle({
+        Name = "Squad Auto-Fill",
+        Flag = "dropzone_lobby_fill",
+        CurrentValue = lCfg.prefFill,
+        Callback = function(enabled)
+            lCfg.prefFill = enabled == true
+        end,
+    })
+
+    LobbyTab:CreateButton({
+        Name = "Apply Lobby Setup",
+        Callback = function()
+            task.spawn(function()
+                local ctrl = ensureLobbyCtrl()
+                if ctrl and type(ctrl.applyLobbyPrefs) == "function" then
+                    ctrl.applyLobbyPrefs(lCfg.prefMode, lCfg.prefPerspective, lCfg.prefFill, lCfg.prefMap)
+                    mountNotify({
+                        Title = "Lobby Setup",
+                        Content = string.format("%s · %s · %s · Fill %s", lCfg.prefMode, lCfg.prefPerspective, lCfg.prefMap, lCfg.prefFill and "ON" or "OFF"),
+                    })
+                end
+            end)
+        end,
+    })
+
+    task.defer(function()
+        local ctrl = ensureLobbyCtrl()
+        if ctrl then
+            if type(ctrl.initListeners) == "function" then
+                ctrl.initListeners()
+            end
+            if type(ctrl.sync) == "function" then
+                ctrl.sync()
+            end
+        end
+    end)
+end
+createLobbyTab()
 
 -- */  Teleport Tab  /* --
 createTeleportTab(Window, mountNotify, { flagsPrefix = "dropzone", tabIcon = "map-pin" })
