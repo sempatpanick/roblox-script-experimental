@@ -3,10 +3,12 @@
   Loaded via functions/load_module.lua ("games/dropzone_threat_hud").
 
   Provides:
-    1. Enemy Aiming-at-You Warning (uses replicated AimYaw / AimPitch + optional LOS raycast)
+    1. Enemy Aiming-at-You Warning (replicated AimYaw / AimPitch + optional LOS raycast)
     2. Off-Screen Threat Arrows (360° crosshair ring synced to camera azimuth)
     3. Live Grenade / Throwable Warning (Workspace.Projectiles on-screen + off-screen + fuse timer)
-    4. Enemy Info Tags (HP / KnockHP bar, Knocked status, Helmet/Vest tier, Equipped weapon & action state)
+    4. Enemy Info Tags (HP / KnockHP bar, Knocked/Heal/Reload status, Helmet/Vest tier, Equipped weapon & Crown win-streak)
+    5. Zone & Barrage Tactical HUD (Zone Phase, countdown, distance to next circle, outside-zone DPS & Red Zone Barrage alert)
+    6. Enemy Recall Tower Alert (live banner when an enemy starts channeling a Recall Uplink Tower)
 ]]
 
 local cloneref = (cloneref or clonereference or function(instance)
@@ -30,6 +32,7 @@ local MAX_INFO_TAGS = 32
 local MAX_GRENADE_MARKERS = 12
 local LOS_CACHE_TTL = 0.1
 local GEAR_CACHE_TTL = 0.6
+local METERS_PER_STUD = 0.36
 
 local EXCLUDED_WORLD_FOLDERS = {
 	"FX",
@@ -97,6 +100,14 @@ local TIER_COLORS = {
 	[3] = Color3.fromRGB(255, 204, 64),
 }
 
+local CROWN_TIER_COLORS = {
+	[1] = Color3.fromRGB(208, 138, 82),
+	[2] = Color3.fromRGB(200, 205, 214),
+	[3] = Color3.fromRGB(236, 186, 74),
+	[4] = Color3.fromRGB(111, 176, 230),
+	[5] = Color3.fromRGB(220, 68, 78),
+}
+
 local COLOR_BG_DARK = Color3.fromRGB(14, 16, 22)
 local COLOR_STROKE_DARK = Color3.fromRGB(10, 12, 16)
 local COLOR_TEXT_WHITE = Color3.fromRGB(244, 247, 252)
@@ -110,6 +121,30 @@ local COLOR_PLAYER_CLOSE = Color3.fromRGB(255, 130, 52)
 local COLOR_AIMED = Color3.fromRGB(255, 36, 52)
 local COLOR_BOT = Color3.fromRGB(205, 95, 255)
 local COLOR_MUTED_TARGET = Color3.fromRGB(155, 162, 178)
+local COLOR_ZONE_SAFE = Color3.fromRGB(80, 195, 255)
+local COLOR_ZONE_WARN = Color3.fromRGB(255, 175, 55)
+local COLOR_ZONE_DANGER = Color3.fromRGB(255, 64, 72)
+local COLOR_RECALL_ALERT = Color3.fromRGB(255, 80, 96)
+
+local COMPASS_DIRS = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+
+local function formatTimer(sec)
+	local s = math.max(0, math.floor((tonumber(sec) or 0) + 0.5))
+	local m = math.floor(s / 60)
+	local rem = s % 60
+	return string.format("%d:%02d", m, rem)
+end
+
+local function worldBearingCardinal(fromPos, toPos)
+	local dx = toPos.X - fromPos.X
+	local dz = toPos.Z - fromPos.Z
+	if dx * dx + dz * dz < 1 then
+		return "HERE"
+	end
+	local deg = math.deg(math.atan2(dx, -dz)) % 360
+	local idx = (math.floor((deg + 22.5) / 45) % 8) + 1
+	return COMPASS_DIRS[idx]
+end
 
 local function getOverlayGuiParent()
 	local okHui, hui = pcall(function()
@@ -138,6 +173,26 @@ local function resolveRelocatedPath(segments)
 	return cur
 end
 
+local function getCrownStreakForCharacter(enemyModel)
+	local plr = Players:GetPlayerFromCharacter(enemyModel)
+	if not plr then
+		local uid = enemyModel:GetAttribute("UserId")
+		if type(uid) == "number" then
+			plr = Players:GetPlayerByUserId(uid)
+		end
+	end
+	if not plr then
+		return 0, nil
+	end
+	local streak = tonumber(plr:GetAttribute("Crown")) or 0
+	if streak < 1 then
+		return 0, nil
+	end
+	streak = math.floor(streak)
+	local tier = math.min(streak, 5)
+	return streak, CROWN_TIER_COLORS[tier]
+end
+
 local function createController(config, opts)
 	config = config or {}
 	opts = opts or {}
@@ -155,13 +210,13 @@ local function createController(config, opts)
 
 	local hudGui = nil
 	local renderConn = nil
-	local projFolderConn = nil
 	local projAddConn = nil
 	local projRemConn = nil
 	local wsAddConn = nil
 
 	local itemConfigMod = nil
 	local weaponConfigMod = nil
+	local zoneMathMod = nil
 	local configsProbed = false
 	local weaponNameCache = {}
 
@@ -179,15 +234,27 @@ local function createController(config, opts)
 		rayParams.RespectCanCollide = true
 	end)
 
-	-- UI pools
-	local aimBanner = nil
-	local aimBannerStroke = nil
-	local aimBannerTitle = nil
-	local aimBannerDetail = nil
-	local aimEdgeLeft = nil
-	local aimEdgeRight = nil
+	-- UI pools & banners
+	local ui = {
+		aimBanner = nil,
+		aimBannerStroke = nil,
+		aimBannerTitle = nil,
+		aimBannerDetail = nil,
+		aimEdgeLeft = nil,
+		aimEdgeRight = nil,
+		zonePill = nil,
+		zoneStroke = nil,
+		zoneLabel = nil,
+		barragePill = nil,
+		barrageStroke = nil,
+		barrageLabel = nil,
+		recallPill = nil,
+		recallStroke = nil,
+		recallLabel = nil,
+	}
 	local lastAlertSoundAt = 0
 	local alertSoundObj = nil
+	local alertedRecallKey = nil
 
 	local arrowPool = {}
 	local infoTagPool = {}
@@ -198,6 +265,8 @@ local function createController(config, opts)
 			or config.arrowsEnabled == true
 			or config.grenadeEnabled == true
 			or config.infoTagsEnabled == true
+			or config.zoneHudEnabled == true
+			or config.recallAlertEnabled == true
 	end
 
 	local function probeGameConfigs()
@@ -223,6 +292,16 @@ local function createController(config, opts)
 			local ok, mod = pcall(require, wepScript)
 			if ok and type(mod) == "table" then
 				weaponConfigMod = mod
+			end
+		end
+
+		local zmScript = resolveRelocatedPath({
+			"Systems", "Gameplay", "ZoneSystem", "SystemPackage", "ZoneMath",
+		})
+		if zmScript and zmScript:IsA("ModuleScript") then
+			local ok, mod = pcall(require, zmScript)
+			if ok and type(mod) == "table" then
+				zoneMathMod = mod
 			end
 		end
 	end
@@ -508,7 +587,6 @@ local function createController(config, opts)
 		return helmet, vest, bag
 	end
 
-	-- Computes exact replicated enemy aim vector (mirrors Dropzone CameraClientService).
 	local function getEnemyAimDirection(enemyModel, root)
 		local lookVec = root.CFrame.LookVector
 		local inVeh = enemyModel:GetAttribute("InVehicle") == true
@@ -531,6 +609,34 @@ local function createController(config, opts)
 			return dn
 		end
 		return enemyModel.Name
+	end
+
+	local function isTeammateByName(localCharacter, userName)
+		if type(userName) ~= "string" or userName == "" then
+			return false
+		end
+		if LocalPlayer and (userName == LocalPlayer.Name or userName == LocalPlayer.DisplayName) then
+			return true
+		end
+		local myTeamId = localCharacter and localCharacter:GetAttribute("TeamId")
+		if myTeamId == nil then
+			return false
+		end
+		local live = Workspace:FindFirstChild("Live")
+		if live then
+			for _, child in ipairs(live:GetChildren()) do
+				if child:IsA("Model") and child:GetAttribute("TeamId") == myTeamId then
+					if child.Name == userName or child:GetAttribute("DisplayName") == userName then
+						return true
+					end
+					local plr = Players:GetPlayerFromCharacter(child)
+					if plr and (plr.Name == userName or plr.DisplayName == userName) then
+						return true
+					end
+				end
+			end
+		end
+		return false
 	end
 
 	-- ====================================================================
@@ -627,6 +733,44 @@ local function createController(config, opts)
 	-- ====================================================================
 	--                           HUD OVERLAY UI
 	-- ====================================================================
+	local function createTopPill(parent, name, yOffset, width, height, strokeColor)
+		local frame = Instance.new("Frame")
+		frame.Name = name
+		frame.AnchorPoint = Vector2.new(0.5, 0)
+		frame.Position = UDim2.new(0.5, 0, 0, yOffset)
+		frame.Size = UDim2.fromOffset(width, height)
+		frame.BackgroundColor3 = COLOR_BG_DARK
+		frame.BackgroundTransparency = 0.16
+		frame.BorderSizePixel = 0
+		frame.Visible = false
+		frame.Active = false
+		frame.Parent = parent
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 8)
+		corner.Parent = frame
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = strokeColor
+		stroke.Thickness = 1.4
+		stroke.Transparency = 0.15
+		stroke.Parent = frame
+
+		local label = Instance.new("TextLabel")
+		label.Name = "Label"
+		label.BackgroundTransparency = 1
+		label.Position = UDim2.fromOffset(10, 0)
+		label.Size = UDim2.new(1, -20, 1, 0)
+		label.Font = Enum.Font.GothamBold
+		label.TextSize = 12
+		label.TextColor3 = COLOR_TEXT_WHITE
+		label.TextXAlignment = Enum.TextXAlignment.Center
+		label.Text = ""
+		label.Parent = frame
+
+		return frame, stroke, label
+	end
+
 	local function ensureHudGui()
 		if hudGui and hudGui.Parent then
 			return hudGui
@@ -646,9 +790,6 @@ local function createController(config, opts)
 		table.clear(arrowPool)
 		table.clear(infoTagPool)
 		table.clear(grenadePool)
-		aimBanner = nil
-		aimEdgeLeft = nil
-		aimEdgeRight = nil
 
 		local gui = Instance.new("ScreenGui")
 		gui.Name = HUD_GUI_NAME
@@ -658,12 +799,15 @@ local function createController(config, opts)
 		gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 		gui.Enabled = true
 
+		-- Zone tactical status pill (top-center, unobtrusive)
+		ui.zonePill, ui.zoneStroke, ui.zoneLabel = createTopPill(gui, "ZoneTacticalPill", 14, 340, 26, COLOR_ZONE_SAFE)
+
 		-- Aiming-at-you warning banner
 		local banner = Instance.new("Frame")
 		banner.Name = "AimWarnBanner"
 		banner.AnchorPoint = Vector2.new(0.5, 0)
-		banner.Position = UDim2.new(0.5, 0, 0, 68)
-		banner.Size = UDim2.fromOffset(320, 44)
+		banner.Position = UDim2.new(0.5, 0, 0, 50)
+		banner.Size = UDim2.fromOffset(330, 44)
 		banner.BackgroundColor3 = Color3.fromRGB(26, 12, 16)
 		banner.BackgroundTransparency = 0.14
 		banner.BorderSizePixel = 0
@@ -705,6 +849,14 @@ local function createController(config, opts)
 		bDetail.Text = ""
 		bDetail.Parent = banner
 
+		-- Barrage (Red Zone) warning pill
+		ui.barragePill, ui.barrageStroke, ui.barrageLabel = createTopPill(gui, "BarrageAlertPill", 102, 340, 26, COLOR_ZONE_DANGER)
+		ui.barragePill.BackgroundColor3 = Color3.fromRGB(36, 14, 14)
+
+		-- Enemy Recall Tower alert pill
+		ui.recallPill, ui.recallStroke, ui.recallLabel = createTopPill(gui, "RecallAlertPill", 134, 360, 26, COLOR_RECALL_ALERT)
+		ui.recallPill.BackgroundColor3 = Color3.fromRGB(24, 14, 24)
+
 		local edgeL = Instance.new("Frame")
 		edgeL.Name = "AimEdgeLeft"
 		edgeL.AnchorPoint = Vector2.new(0, 0.5)
@@ -733,12 +885,12 @@ local function createController(config, opts)
 		gui.Parent = parent
 
 		hudGui = gui
-		aimBanner = banner
-		aimBannerStroke = bStroke
-		aimBannerTitle = bTitle
-		aimBannerDetail = bDetail
-		aimEdgeLeft = edgeL
-		aimEdgeRight = edgeR
+		ui.aimBanner = banner
+		ui.aimBannerStroke = bStroke
+		ui.aimBannerTitle = bTitle
+		ui.aimBannerDetail = bDetail
+		ui.aimEdgeLeft = edgeL
+		ui.aimEdgeRight = edgeR
 		return gui
 	end
 
@@ -758,7 +910,6 @@ local function createController(config, opts)
 		root.Active = false
 		root.Parent = gui
 
-		-- Sleek chevron made of two angled bars (works reliably without external image assets)
 		local leftLeg = Instance.new("Frame")
 		leftLeg.Name = "LeftLeg"
 		leftLeg.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -833,7 +984,7 @@ local function createController(config, opts)
 		local root = Instance.new("Frame")
 		root.Name = "EnemyInfoTag_" .. tostring(index)
 		root.AnchorPoint = Vector2.new(0.5, 1)
-		root.Size = UDim2.fromOffset(146, 38)
+		root.Size = UDim2.fromOffset(154, 38)
 		root.BackgroundColor3 = COLOR_BG_DARK
 		root.BackgroundTransparency = 0.32
 		root.BorderSizePixel = 0
@@ -987,14 +1138,23 @@ local function createController(config, opts)
 	end
 
 	local function hideAllVisuals()
-		if aimBanner then
-			aimBanner.Visible = false
+		if ui.aimBanner then
+			ui.aimBanner.Visible = false
 		end
-		if aimEdgeLeft then
-			aimEdgeLeft.Visible = false
+		if ui.aimEdgeLeft then
+			ui.aimEdgeLeft.Visible = false
 		end
-		if aimEdgeRight then
-			aimEdgeRight.Visible = false
+		if ui.aimEdgeRight then
+			ui.aimEdgeRight.Visible = false
+		end
+		if ui.zonePill then
+			ui.zonePill.Visible = false
+		end
+		if ui.barragePill then
+			ui.barragePill.Visible = false
+		end
+		if ui.recallPill then
+			ui.recallPill.Visible = false
 		end
 		for i = 1, #arrowPool do
 			local e = arrowPool[i]
@@ -1017,10 +1177,7 @@ local function createController(config, opts)
 		end
 	end
 
-	local function playAimAlertPing(now)
-		if config.aimWarnSound ~= true then
-			return
-		end
+	local function playAlertPing(now, pitch)
 		if (now - lastAlertSoundAt) < 1.8 then
 			return
 		end
@@ -1031,405 +1188,203 @@ local function createController(config, opts)
 				alertSoundObj.Name = "SempatAimWarnPing"
 				alertSoundObj.SoundId = "rbxassetid://6026984224"
 				alertSoundObj.Volume = 0.45
-				alertSoundObj.PlaybackSpeed = 1.25
 				alertSoundObj.Parent = SoundService
 			end
+			alertSoundObj.PlaybackSpeed = pitch or 1.25
 			alertSoundObj:Play()
 		end)
 	end
 
 	-- ====================================================================
-	--                         PER-FRAME RENDER STEP
+	--                  SUB-RENDERERS (KEPT MODULAR)
 	-- ====================================================================
-	local function stepHud()
-		if not anyFeatureEnabled() then
-			if hudGui and hudGui.Parent then
-				hudGui.Enabled = false
+	local function renderZoneAndBarrageHud(localPos, now)
+		if config.zoneHudEnabled ~= true then
+			ui.zonePill.Visible = false
+			ui.barragePill.Visible = false
+			return
+		end
+
+		local matchInfo = ReplicatedStorage:FindFirstChild("MatchInfo")
+		if not matchInfo then
+			ui.zonePill.Visible = false
+			ui.barragePill.Visible = false
+			return
+		end
+
+		probeGameConfigs()
+		local serverNow = Workspace:GetServerTimeNow()
+
+		local zState, zTimer = "None", 0
+		local curR = -1
+		local distOutside = -math.huge
+		local distToNext = 0
+		local bCx, bCz, bR, bEnd = 0, 0, -1, 0
+
+		if zoneMathMod then
+			local okS, st, tm = pcall(zoneMathMod.state, matchInfo, serverNow)
+			if okS and type(st) == "string" then
+				zState = st
+				zTimer = tonumber(tm) or 0
 			end
-			clearGrenadeHighlights()
-			return
-		end
-
-		local camera = Workspace.CurrentCamera
-		if not camera then
-			hideAllVisuals()
-			return
-		end
-
-		local gui = ensureHudGui()
-		if not gui then
-			return
-		end
-		gui.Enabled = true
-
-		local now = os.clock()
-		local camCF = camera.CFrame
-		local camPos = camCF.Position
-		local vp = camera.ViewportSize
-		local cx = vp.X * 0.5
-		local cy = vp.Y * 0.5
-
-		local localChar = resolveLocalCharacter()
-		local localAlive = false
-		local localEyePos = camPos
-		if localChar and localChar.Parent and localChar:GetAttribute("Eliminated") ~= true then
-			local hum = localChar:FindFirstChildOfClass("Humanoid")
-			if hum and hum.Health > 0 then
-				localAlive = true
-				local head = localChar:FindFirstChild("Head")
-				local root = localChar:FindFirstChild("HumanoidRootPart")
-				if head and head:IsA("BasePart") then
-					localEyePos = head.Position
-				elseif root and root:IsA("BasePart") then
-					localEyePos = root.Position + Vector3.new(0, 1.5, 0)
+			local okC, _, _, r = pcall(zoneMathMod.current, matchInfo, serverNow)
+			if okC and type(r) == "number" then
+				curR = r
+			end
+			if localPos and curR >= 0 then
+				local okO, dOut = pcall(zoneMathMod.distanceOutside, matchInfo, localPos, serverNow)
+				if okO and type(dOut) == "number" then
+					distOutside = dOut
+				end
+				local okN, dNext = pcall(zoneMathMod.distanceToNext, matchInfo, localPos)
+				if okN and type(dNext) == "number" then
+					distToNext = dNext
 				end
 			end
-		end
-
-		local needEnemies = (config.aimWarnEnabled == true)
-			or (config.arrowsEnabled == true)
-			or (config.infoTagsEnabled == true)
-
-		local aimedSet = {}
-		local aimWarnBest = nil
-		local aimWarnCount = 0
-
-		local arrowList = {}
-		local infoTagList = {}
-
-		if needEnemies then
-			local candidates, count = collectEnemyCandidates(localChar)
-			local baseLen = nil
-			local aimWarnCos = math.cos(math.rad(math.clamp(tonumber(config.aimWarnAngle) or 12, 2, 35)))
-			local aimWarnRange = math.clamp(tonumber(config.aimWarnRange) or 550, 50, 2000)
-			local arrowsMaxDist = math.clamp(tonumber(config.arrowsMaxDist) or 450, 50, 2000)
-			local infoMaxDist = math.clamp(tonumber(config.infoTagsMaxDist) or 800, 50, 2500)
-			local includeBots = config.includeBots == true
-
-			for i = 1, count do
-				local enemy = candidates[i]
-				local isBot = (enemy:GetAttribute("IsBot") == true)
-					and (Players:GetPlayerFromCharacter(enemy) == nil)
-				if includeBots or not isBot then
-					local root = enemy:FindFirstChild("HumanoidRootPart")
-						or enemy.PrimaryPart
-						or enemy:FindFirstChild("Torso")
-						or enemy:FindFirstChild("Head")
-					if root and root:IsA("BasePart") then
-						local head = enemy:FindFirstChild("Head")
-						local headPos = (head and head:IsA("BasePart")) and head.Position or (root.Position + Vector3.new(0, 1.8, 0))
-						local delta = headPos - camPos
-						local dist = delta.Magnitude
-						local knocked = enemy:GetAttribute("Knocked") == true
-
-						-- 1. Enemy Aiming-at-You detection
-						if config.aimWarnEnabled == true and localAlive and not knocked and dist > 2 and dist <= aimWarnRange then
-							local equipped = enemy:GetAttribute("Equipped")
-							local equippedSlot = enemy:GetAttribute("EquippedSlot")
-							local hasThreatWeapon = true
-							if config.aimWarnWeaponOnly ~= false then
-								hasThreatWeapon = (type(equipped) == "string" and equipped ~= "" and equippedSlot ~= "Melee")
-							end
-							if hasThreatWeapon then
-								local toLocal = localEyePos - headPos
-								local toLocalDist = toLocal.Magnitude
-								if toLocalDist > 1 then
-									local aimDir = getEnemyAimDirection(enemy, root)
-									local dot = aimDir:Dot(toLocal / toLocalDist)
-									if dot >= aimWarnCos then
-										local isClear = true
-										if config.aimWarnWallCheck ~= false then
-											if not baseLen then
-												baseLen = buildFrameBaseIgnore(camera, localChar)
-											end
-											isClear = checkLineOfSightCached(localEyePos, headPos, enemy, baseLen, now)
-										end
-										if isClear then
-											aimedSet[enemy] = true
-											aimWarnCount = aimWarnCount + 1
-											if not aimWarnBest or dist < aimWarnBest.dist then
-												aimWarnBest = {
-													model = enemy,
-													dist = dist,
-													name = getEnemyDisplayName(enemy),
-													weapon = getWeaponDisplayName(equipped),
-													isBot = isBot,
-												}
-											end
-										end
-									end
-								end
-							end
-						end
-
-						-- Screen projection
-						local sp = camera:WorldToViewportPoint(headPos + Vector3.new(0, 1.35, 0))
-						local onScreen = sp.Z > 0
-							and sp.X >= 0 and sp.X <= vp.X
-							and sp.Y >= 0 and sp.Y <= vp.Y
-
-						-- 2. Off-Screen Threat Arrows
-						if config.arrowsEnabled == true and dist <= arrowsMaxDist then
-							local offscreenOnly = config.arrowsOffscreenOnly ~= false
-							if (not offscreenOnly) or (not onScreen) then
-								local rel = camCF:VectorToObjectSpace(root.Position - camPos)
-								local yawAngle = math.atan2(rel.X, -rel.Z)
-								table.insert(arrowList, {
-									angle = yawAngle,
-									dist = dist,
-									isBot = isBot,
-									knocked = knocked,
-									aiming = aimedSet[enemy] == true,
-								})
-							end
-						end
-
-						-- 3. Enemy Info Tags
-						if config.infoTagsEnabled == true and dist <= infoMaxDist and sp.Z > 0
-							and sp.X >= -80 and sp.X <= vp.X + 80
-							and sp.Y >= -40 and sp.Y <= vp.Y + 40
-						then
-							local hum = enemy:FindFirstChildOfClass("Humanoid")
-							if hum then
-								table.insert(infoTagList, {
-									model = enemy,
-									hum = hum,
-									sx = sp.X,
-									sy = sp.Y,
-									dist = dist,
-									isBot = isBot,
-									knocked = knocked,
-									aiming = aimedSet[enemy] == true,
-								})
-							end
-						end
-					end
-				end
+			local okB, bx, bz, br, be = pcall(zoneMathMod.barrage, matchInfo, serverNow)
+			if okB and type(br) == "number" then
+				bCx, bCz, bR, bEnd = bx or 0, bz or 0, br, be or 0
 			end
 		end
 
-		-- Render 1: Aiming-at-You Warning Banner
-		if config.aimWarnEnabled == true and aimWarnBest then
-			local pulse = 0.5 + 0.5 * math.sin(now * 10)
-			aimBanner.Visible = true
-			aimBannerStroke.Transparency = 0.05 + pulse * 0.45
-			local titleText = aimWarnCount > 1
-				and string.format("⚠ %d ENEMIES AIMING AT YOU", aimWarnCount)
-				or "⚠ ENEMY AIMING AT YOU"
-			aimBannerTitle.Text = titleText
+		if curR >= 0 and zState ~= "None" then
+			local phase = tonumber(matchInfo:GetAttribute("ZonePhase")) or 0
+			local dps = tonumber(matchInfo:GetAttribute("ZoneDps")) or 0
+			local stateLabel = zState == "Shrinking" and "SHRINKING"
+				or (zState == "Waiting" and "WAIT" or "STATIC")
 
-			local prefix = aimWarnBest.isBot and "[BOT] " or ""
-			local wepSuffix = aimWarnBest.weapon and (" · " .. aimWarnBest.weapon) or ""
-			aimBannerDetail.Text = string.format(
-				"%s%s  [%d st]%s",
-				prefix,
-				aimWarnBest.name,
-				math.floor(aimWarnBest.dist + 0.5),
-				wepSuffix
-			)
+			local posStatus
+			local accent
+			if distOutside > 0 then
+				local outMeters = math.floor(distOutside * METERS_PER_STUD + 0.5)
+				posStatus = string.format("⚠ OUTSIDE %dm (%.1f DPS)", outMeters, dps)
+				accent = COLOR_ZONE_DANGER
+			elseif distToNext > 1 then
+				local nextMeters = math.floor(distToNext * METERS_PER_STUD + 0.5)
+				posStatus = string.format("%dm to Next Safe", nextMeters)
+				accent = zState == "Shrinking" and COLOR_ZONE_WARN or COLOR_ZONE_SAFE
+			else
+				posStatus = "IN SAFE ZONE"
+				accent = COLOR_HP_HIGH
+			end
 
-			aimEdgeLeft.Visible = true
-			aimEdgeRight.Visible = true
-			local edgeTrans = 0.35 + pulse * 0.45
-			aimEdgeLeft.BackgroundTransparency = edgeTrans
-			aimEdgeRight.BackgroundTransparency = edgeTrans
-			playAimAlertPing(now)
+			ui.zoneLabel.Text = string.format("ZONE P%d · %s %s · %s", phase, stateLabel, formatTimer(zTimer), posStatus)
+			ui.zoneLabel.TextColor3 = distOutside > 0 and COLOR_ZONE_DANGER or COLOR_TEXT_WHITE
+			ui.zoneStroke.Color = accent
+			ui.zoneStroke.Transparency = distOutside > 0 and (0.05 + (0.5 + 0.5 * math.sin(now * 10)) * 0.45) or 0.25
+			ui.zonePill.Visible = true
 		else
-			aimBanner.Visible = false
-			aimEdgeLeft.Visible = false
-			aimEdgeRight.Visible = false
+			ui.zonePill.Visible = false
 		end
 
-		-- Render 2: Off-Screen Threat Arrows
-		local arrowCount = 0
-		if config.arrowsEnabled == true and #arrowList > 0 then
-			if #arrowList > MAX_ARROWS then
-				table.sort(arrowList, function(a, b)
-					if a.aiming ~= b.aiming then
-						return a.aiming
+		-- Red Zone / Barrage proximity warning
+		if bR > 0 and localPos then
+			local dx = localPos.X - bCx
+			local dz = localPos.Z - bCz
+			local distFromCenter = math.sqrt(dx * dx + dz * dz)
+			local margin = bR - distFromCenter
+			if margin > -90 then
+				local remSec = math.max(0, math.ceil(bEnd - serverNow))
+				local pulse = 0.5 + 0.5 * math.sin(now * 14)
+				if margin > 0 then
+					local runMeters = math.floor(margin * METERS_PER_STUD + 0.5)
+					ui.barrageLabel.Text = string.format("⚠ INSIDE RED ZONE · %ds · RUN %dm OUT", remSec, runMeters)
+					ui.barrageLabel.TextColor3 = Color3.fromRGB(255, 110, 96)
+					ui.barrageStroke.Color = COLOR_ZONE_DANGER
+					ui.barrageStroke.Transparency = 0.05 + pulse * 0.45
+				else
+					local edgeMeters = math.floor((-margin) * METERS_PER_STUD + 0.5)
+					ui.barrageLabel.Text = string.format("⚠ RED ZONE NEARBY · %dm AWAY · %ds", edgeMeters, remSec)
+					ui.barrageLabel.TextColor3 = COLOR_ZONE_WARN
+					ui.barrageStroke.Color = COLOR_ZONE_WARN
+					ui.barrageStroke.Transparency = 0.2
+				end
+				ui.barragePill.Visible = true
+			else
+				ui.barragePill.Visible = false
+			end
+		else
+			ui.barragePill.Visible = false
+		end
+	end
+
+	local function renderEnemyRecallAlert(localChar, localPos, now)
+		if config.recallAlertEnabled ~= true then
+			ui.recallPill.Visible = false
+			alertedRecallKey = nil
+			return
+		end
+
+		local recallFolder = Workspace:FindFirstChild("Recall")
+		if not recallFolder then
+			ui.recallPill.Visible = false
+			alertedRecallKey = nil
+			return
+		end
+
+		local bestAlert = nil
+		local bestDist = math.huge
+		for _, tower in ipairs(recallFolder:GetChildren()) do
+			if tower:IsA("Model") and tower:GetAttribute("State") == "InUse" then
+				local user = tower:GetAttribute("User")
+				if not isTeammateByName(localChar, user) then
+					local tx = tonumber(tower:GetAttribute("LandX"))
+					local tz = tonumber(tower:GetAttribute("LandZ"))
+					local towerPos = nil
+					local okP, piv = pcall(function()
+						return tower:GetPivot().Position
+					end)
+					if okP and typeof(piv) == "Vector3" then
+						towerPos = piv
+					elseif tx and tz then
+						towerPos = Vector3.new(tx, localPos and localPos.Y or 40, tz)
 					end
-					return a.dist < b.dist
-				end)
-			end
-			local ringRadius = math.clamp(tonumber(config.arrowsRadius) or 160, 60, 340)
-			local showArrowDist = config.arrowsShowDistance ~= false
-			local maxDist = math.clamp(tonumber(config.arrowsMaxDist) or 450, 50, 2000)
-
-			arrowCount = math.min(#arrowList, MAX_ARROWS)
-			for i = 1, arrowCount do
-				local item = arrowList[i]
-				local entry = getOrCreateArrow(gui, i)
-				local sinA = math.sin(item.angle)
-				local cosA = math.cos(item.angle)
-				local ax = cx + sinA * ringRadius
-				local ay = cy - cosA * ringRadius
-
-				entry.root.Position = UDim2.fromOffset(ax, ay)
-				entry.root.Rotation = math.deg(item.angle)
-
-				local col
-				if item.aiming then
-					col = COLOR_AIMED
-				elseif item.knocked then
-					col = COLOR_MUTED_TARGET
-				elseif item.isBot then
-					col = COLOR_BOT
-				elseif item.dist <= 90 then
-					col = COLOR_PLAYER_CLOSE
-				else
-					col = COLOR_PLAYER
-				end
-
-				local alpha = math.clamp(1 - (item.dist / maxDist) * 0.65, 0.25, 1)
-				local trans = item.aiming and 0 or (1 - alpha)
-				entry.leftLeg.BackgroundColor3 = col
-				entry.rightLeg.BackgroundColor3 = col
-				entry.leftLeg.BackgroundTransparency = trans
-				entry.rightLeg.BackgroundTransparency = trans
-				entry.root.Visible = true
-
-				if showArrowDist and item.dist <= 300 then
-					entry.distLbl.Position = UDim2.fromOffset(cx + sinA * (ringRadius + 20), cy - cosA * (ringRadius + 20))
-					entry.distLbl.Text = string.format("%dm", math.floor(item.dist * 0.36 + 0.5))
-					entry.distLbl.TextColor3 = col
-					entry.distLbl.TextTransparency = trans
-					entry.distLbl.Visible = true
-				else
-					entry.distLbl.Visible = false
-				end
-			end
-		end
-		for i = arrowCount + 1, #arrowPool do
-			local e = arrowPool[i]
-			if e then
-				e.root.Visible = false
-				e.distLbl.Visible = false
-			end
-		end
-
-		-- Render 3: Enemy Info Tags
-		local tagCount = 0
-		if config.infoTagsEnabled == true and #infoTagList > 0 then
-			if #infoTagList > MAX_INFO_TAGS then
-				table.sort(infoTagList, function(a, b)
-					return a.dist < b.dist
-				end)
-			end
-			local showWeapon = config.infoTagsWeapon ~= false
-			local showGear = config.infoTagsGear ~= false
-			local showDist = config.infoTagsDistance ~= false
-
-			tagCount = math.min(#infoTagList, MAX_INFO_TAGS)
-			for i = 1, tagCount do
-				local item = infoTagList[i]
-				local entry = getOrCreateInfoTag(gui, i)
-				local enemy = item.model
-				local hum = item.hum
-
-				entry.root.Position = UDim2.fromOffset(item.sx, item.sy - 6)
-
-				-- Top line: Name + optional status + distance
-				local name = getEnemyDisplayName(enemy)
-				if item.isBot then
-					name = "[B] " .. name
-				end
-				local statusTag = ""
-				if item.knocked then
-					statusTag = " [KNOCK]"
-				elseif enemy:GetAttribute("Reviving") == true then
-					statusTag = " [REV]"
-				elseif type(enemy:GetAttribute("UsingItem")) == "string" then
-					statusTag = " [HEAL]"
-				elseif enemy:GetAttribute("Reloading") == true then
-					statusTag = " [RLD]"
-				end
-				if showDist then
-					entry.topLbl.Text = string.format("%s%s · %d st", name, statusTag, math.floor(item.dist + 0.5))
-				else
-					entry.topLbl.Text = name .. statusTag
-				end
-
-				-- HP / KnockHP bar
-				local hpFrac
-				local barColor
-				if item.knocked then
-					local knockHp = tonumber(enemy:GetAttribute("KnockHP")) or hum.Health
-					hpFrac = math.clamp(knockHp / 100, 0, 1)
-					barColor = COLOR_KNOCKED
-				else
-					local maxHp = hum.MaxHealth > 0 and hum.MaxHealth or 100
-					hpFrac = math.clamp(hum.Health / maxHp, 0, 1)
-					if hpFrac > 0.6 then
-						barColor = COLOR_HP_HIGH
-					elseif hpFrac > 0.3 then
-						barColor = COLOR_HP_MID
-					else
-						barColor = COLOR_HP_LOW
-					end
-				end
-				entry.hpFill.Size = UDim2.fromScale(hpFrac, 1)
-				entry.hpFill.BackgroundColor3 = barColor
-
-				-- Border highlight if aiming at you or knocked
-				if item.aiming then
-					entry.stroke.Color = COLOR_AIMED
-					entry.stroke.Thickness = 1.6
-				elseif item.knocked then
-					entry.stroke.Color = COLOR_KNOCKED
-					entry.stroke.Thickness = 1.2
-				elseif item.isBot then
-					entry.stroke.Color = COLOR_BOT
-					entry.stroke.Thickness = 1
-				else
-					entry.stroke.Color = Color3.fromRGB(52, 60, 78)
-					entry.stroke.Thickness = 1
-				end
-
-				-- Bottom left: Equipped weapon
-				if showWeapon then
-					local eq = enemy:GetAttribute("Equipped")
-					local wepName = getWeaponDisplayName(eq)
-					entry.weaponLbl.Text = wepName or "Unarmed"
-					entry.weaponLbl.Visible = true
-				else
-					entry.weaponLbl.Visible = false
-				end
-
-				-- Bottom right: Helmet & Vest tier
-				if showGear then
-					local hLv, vLv = getEnemyGearCached(enemy, now)
-					if hLv > 0 or vLv > 0 then
-						local parts = {}
-						if hLv > 0 then
-							table.insert(parts, "H" .. tostring(hLv))
+					if towerPos then
+						local dist = localPos and (towerPos - localPos).Magnitude or 0
+						if dist < bestDist then
+							bestDist = dist
+							bestAlert = {
+								id = tower:GetAttribute("TowerId") or tower.Name,
+								user = (type(user) == "string" and user ~= "") and user or "Enemy",
+								pos = towerPos,
+								dist = dist,
+								untilT = tonumber(tower:GetAttribute("StateUntil")) or 0,
+							}
 						end
-						if vLv > 0 then
-							table.insert(parts, "V" .. tostring(vLv))
-						end
-						local maxTier = math.max(hLv, vLv)
-						entry.gearLbl.Text = table.concat(parts, " ")
-						entry.gearLbl.TextColor3 = TIER_COLORS[maxTier] or TIER_COLORS[1]
-						entry.gearLbl.Visible = true
-					else
-						entry.gearLbl.Text = "No Armor"
-						entry.gearLbl.TextColor3 = COLOR_TEXT_MUTED
-						entry.gearLbl.Visible = true
 					end
-				else
-					entry.gearLbl.Visible = false
 				end
-
-				entry.root.Visible = true
-			end
-		end
-		for i = tagCount + 1, #infoTagPool do
-			local e = infoTagPool[i]
-			if e then
-				e.root.Visible = false
 			end
 		end
 
-		-- Render 4: Live Grenade / Throwable Warning
+		if bestAlert then
+			local dir = localPos and worldBearingCardinal(localPos, bestAlert.pos) or ""
+			local distM = math.floor(bestAlert.dist * METERS_PER_STUD + 0.5)
+			local pulse = 0.5 + 0.5 * math.sin(now * 10)
+			ui.recallLabel.Text = string.format(
+				"◈ ENEMY RECALLING: %s · %dm %s",
+				bestAlert.user,
+				distM,
+				dir
+			)
+			ui.recallLabel.TextColor3 = Color3.fromRGB(255, 130, 145)
+			ui.recallStroke.Color = COLOR_RECALL_ALERT
+			ui.recallStroke.Transparency = 0.05 + pulse * 0.45
+			ui.recallPill.Visible = true
+
+			local key = tostring(bestAlert.id) .. "|" .. tostring(bestAlert.user)
+			if alertedRecallKey ~= key then
+				alertedRecallKey = key
+				if config.aimWarnSound ~= false then
+					playAlertPing(now, 0.95)
+				end
+			end
+		else
+			ui.recallPill.Visible = false
+			alertedRecallKey = nil
+		end
+	end
+
+	local function renderGrenadeMarkers(gui, camera, camCF, camPos, vp, cx, cy, localEyePos, now)
 		local grenadeCount = 0
 		local activeGrenadeModels = {}
 		if config.grenadeEnabled == true then
@@ -1527,7 +1482,6 @@ local function createController(config, opts)
 			end
 		end
 
-		-- Sync optional 3D grenade highlights
 		for model, hl in pairs(grenadeHighlights) do
 			if not activeGrenadeModels[model] or not (model and model.Parent) then
 				grenadeHighlights[model] = nil
@@ -1557,6 +1511,394 @@ local function createController(config, opts)
 		end
 	end
 
+	-- ====================================================================
+	--                         PER-FRAME RENDER STEP
+	-- ====================================================================
+	local function stepHud()
+		if not anyFeatureEnabled() then
+			if hudGui and hudGui.Parent then
+				hudGui.Enabled = false
+			end
+			clearGrenadeHighlights()
+			return
+		end
+
+		local camera = Workspace.CurrentCamera
+		if not camera then
+			hideAllVisuals()
+			return
+		end
+
+		local gui = ensureHudGui()
+		if not gui then
+			return
+		end
+		gui.Enabled = true
+
+		local now = os.clock()
+		local camCF = camera.CFrame
+		local camPos = camCF.Position
+		local vp = camera.ViewportSize
+		local cx = vp.X * 0.5
+		local cy = vp.Y * 0.5
+
+		local localChar = resolveLocalCharacter()
+		local localAlive = false
+		local localEyePos = camPos
+		local localRootPos = nil
+		if localChar and localChar.Parent and localChar:GetAttribute("Eliminated") ~= true then
+			local hum = localChar:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				localAlive = true
+				local head = localChar:FindFirstChild("Head")
+				local root = localChar:FindFirstChild("HumanoidRootPart")
+				if root and root:IsA("BasePart") then
+					localRootPos = root.Position
+				end
+				if head and head:IsA("BasePart") then
+					localEyePos = head.Position
+				elseif localRootPos then
+					localEyePos = localRootPos + Vector3.new(0, 1.5, 0)
+				end
+			end
+		end
+
+		-- Top tactical widgets: Zone/Barrage & Enemy Recall Alert
+		renderZoneAndBarrageHud(localRootPos or camPos, now)
+		renderEnemyRecallAlert(localChar, localRootPos or camPos, now)
+
+		local needEnemies = (config.aimWarnEnabled == true)
+			or (config.arrowsEnabled == true)
+			or (config.infoTagsEnabled == true)
+
+		local aimedSet = {}
+		local aimWarnBest = nil
+		local aimWarnCount = 0
+		local arrowList = {}
+		local infoTagList = {}
+
+		if needEnemies then
+			local candidates, count = collectEnemyCandidates(localChar)
+			local baseLen = nil
+			local aimWarnCos = math.cos(math.rad(math.clamp(tonumber(config.aimWarnAngle) or 12, 2, 35)))
+			local aimWarnRange = math.clamp(tonumber(config.aimWarnRange) or 550, 50, 2000)
+			local arrowsMaxDist = math.clamp(tonumber(config.arrowsMaxDist) or 450, 50, 2000)
+			local infoMaxDist = math.clamp(tonumber(config.infoTagsMaxDist) or 800, 50, 2500)
+			local includeBots = config.includeBots == true
+
+			for i = 1, count do
+				local enemy = candidates[i]
+				local isBot = (enemy:GetAttribute("IsBot") == true)
+					and (Players:GetPlayerFromCharacter(enemy) == nil)
+				if includeBots or not isBot then
+					local root = enemy:FindFirstChild("HumanoidRootPart")
+						or enemy.PrimaryPart
+						or enemy:FindFirstChild("Torso")
+						or enemy:FindFirstChild("Head")
+					if root and root:IsA("BasePart") then
+						local head = enemy:FindFirstChild("Head")
+						local headPos = (head and head:IsA("BasePart")) and head.Position or (root.Position + Vector3.new(0, 1.8, 0))
+						local dist = (headPos - camPos).Magnitude
+						local knocked = enemy:GetAttribute("Knocked") == true
+
+						-- 1. Enemy Aiming-at-You detection
+						if config.aimWarnEnabled == true and localAlive and not knocked and dist > 2 and dist <= aimWarnRange then
+							local equipped = enemy:GetAttribute("Equipped")
+							local equippedSlot = enemy:GetAttribute("EquippedSlot")
+							local hasThreatWeapon = true
+							if config.aimWarnWeaponOnly ~= false then
+								hasThreatWeapon = (type(equipped) == "string" and equipped ~= "" and equippedSlot ~= "Melee")
+							end
+							if hasThreatWeapon then
+								local toLocal = localEyePos - headPos
+								local toLocalDist = toLocal.Magnitude
+								if toLocalDist > 1 then
+									local aimDir = getEnemyAimDirection(enemy, root)
+									local dot = aimDir:Dot(toLocal / toLocalDist)
+									if dot >= aimWarnCos then
+										local isClear = true
+										if config.aimWarnWallCheck ~= false then
+											if not baseLen then
+												baseLen = buildFrameBaseIgnore(camera, localChar)
+											end
+											isClear = checkLineOfSightCached(localEyePos, headPos, enemy, baseLen, now)
+										end
+										if isClear then
+											aimedSet[enemy] = true
+											aimWarnCount = aimWarnCount + 1
+											if not aimWarnBest or dist < aimWarnBest.dist then
+												aimWarnBest = {
+													model = enemy,
+													dist = dist,
+													name = getEnemyDisplayName(enemy),
+													weapon = getWeaponDisplayName(equipped),
+													isBot = isBot,
+												}
+											end
+										end
+									end
+								end
+							end
+						end
+
+						local sp = camera:WorldToViewportPoint(headPos + Vector3.new(0, 1.35, 0))
+						local onScreen = sp.Z > 0
+							and sp.X >= 0 and sp.X <= vp.X
+							and sp.Y >= 0 and sp.Y <= vp.Y
+
+						-- 2. Off-Screen Threat Arrows
+						if config.arrowsEnabled == true and dist <= arrowsMaxDist then
+							local offscreenOnly = config.arrowsOffscreenOnly ~= false
+							if (not offscreenOnly) or (not onScreen) then
+								local rel = camCF:VectorToObjectSpace(root.Position - camPos)
+								local yawAngle = math.atan2(rel.X, -rel.Z)
+								table.insert(arrowList, {
+									angle = yawAngle,
+									dist = dist,
+									isBot = isBot,
+									knocked = knocked,
+									aiming = aimedSet[enemy] == true,
+								})
+							end
+						end
+
+						-- 3. Enemy Info Tags
+						if config.infoTagsEnabled == true and dist <= infoMaxDist and sp.Z > 0
+							and sp.X >= -80 and sp.X <= vp.X + 80
+							and sp.Y >= -40 and sp.Y <= vp.Y + 40
+						then
+							local hum = enemy:FindFirstChildOfClass("Humanoid")
+							if hum then
+								table.insert(infoTagList, {
+									model = enemy,
+									hum = hum,
+									sx = sp.X,
+									sy = sp.Y,
+									dist = dist,
+									isBot = isBot,
+									knocked = knocked,
+									aiming = aimedSet[enemy] == true,
+								})
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- Render 1: Aiming-at-You Warning Banner
+		if config.aimWarnEnabled == true and aimWarnBest then
+			local pulse = 0.5 + 0.5 * math.sin(now * 10)
+			ui.aimBanner.Visible = true
+			ui.aimBannerStroke.Transparency = 0.05 + pulse * 0.45
+			ui.aimBannerTitle.Text = aimWarnCount > 1
+				and string.format("⚠ %d ENEMIES AIMING AT YOU", aimWarnCount)
+				or "⚠ ENEMY AIMING AT YOU"
+
+			local prefix = aimWarnBest.isBot and "[BOT] " or ""
+			local wepSuffix = aimWarnBest.weapon and (" · " .. aimWarnBest.weapon) or ""
+			ui.aimBannerDetail.Text = string.format(
+				"%s%s  [%d st]%s",
+				prefix,
+				aimWarnBest.name,
+				math.floor(aimWarnBest.dist + 0.5),
+				wepSuffix
+			)
+
+			ui.aimEdgeLeft.Visible = true
+			ui.aimEdgeRight.Visible = true
+			local edgeTrans = 0.35 + pulse * 0.45
+			ui.aimEdgeLeft.BackgroundTransparency = edgeTrans
+			ui.aimEdgeRight.BackgroundTransparency = edgeTrans
+			if config.aimWarnSound == true then
+				playAlertPing(now, 1.25)
+			end
+		else
+			ui.aimBanner.Visible = false
+			ui.aimEdgeLeft.Visible = false
+			ui.aimEdgeRight.Visible = false
+		end
+
+		-- Render 2: Off-Screen Threat Arrows
+		local arrowCount = 0
+		if config.arrowsEnabled == true and #arrowList > 0 then
+			if #arrowList > MAX_ARROWS then
+				table.sort(arrowList, function(a, b)
+					if a.aiming ~= b.aiming then
+						return a.aiming
+					end
+					return a.dist < b.dist
+				end)
+			end
+			local ringRadius = math.clamp(tonumber(config.arrowsRadius) or 160, 60, 340)
+			local showArrowDist = config.arrowsShowDistance ~= false
+			local maxDist = math.clamp(tonumber(config.arrowsMaxDist) or 450, 50, 2000)
+
+			arrowCount = math.min(#arrowList, MAX_ARROWS)
+			for i = 1, arrowCount do
+				local item = arrowList[i]
+				local entry = getOrCreateArrow(gui, i)
+				local sinA = math.sin(item.angle)
+				local cosA = math.cos(item.angle)
+
+				entry.root.Position = UDim2.fromOffset(cx + sinA * ringRadius, cy - cosA * ringRadius)
+				entry.root.Rotation = math.deg(item.angle)
+
+				local col = item.aiming and COLOR_AIMED
+					or (item.knocked and COLOR_MUTED_TARGET
+					or (item.isBot and COLOR_BOT
+					or (item.dist <= 90 and COLOR_PLAYER_CLOSE or COLOR_PLAYER)))
+
+				local alpha = math.clamp(1 - (item.dist / maxDist) * 0.65, 0.25, 1)
+				local trans = item.aiming and 0 or (1 - alpha)
+				entry.leftLeg.BackgroundColor3 = col
+				entry.rightLeg.BackgroundColor3 = col
+				entry.leftLeg.BackgroundTransparency = trans
+				entry.rightLeg.BackgroundTransparency = trans
+				entry.root.Visible = true
+
+				if showArrowDist and item.dist <= 300 then
+					entry.distLbl.Position = UDim2.fromOffset(cx + sinA * (ringRadius + 20), cy - cosA * (ringRadius + 20))
+					entry.distLbl.Text = string.format("%dm", math.floor(item.dist * METERS_PER_STUD + 0.5))
+					entry.distLbl.TextColor3 = col
+					entry.distLbl.TextTransparency = trans
+					entry.distLbl.Visible = true
+				else
+					entry.distLbl.Visible = false
+				end
+			end
+		end
+		for i = arrowCount + 1, #arrowPool do
+			local e = arrowPool[i]
+			if e then
+				e.root.Visible = false
+				e.distLbl.Visible = false
+			end
+		end
+
+		-- Render 3: Enemy Info Tags (with Crown win-streak badge)
+		local tagCount = 0
+		if config.infoTagsEnabled == true and #infoTagList > 0 then
+			if #infoTagList > MAX_INFO_TAGS then
+				table.sort(infoTagList, function(a, b)
+					return a.dist < b.dist
+				end)
+			end
+			local showWeapon = config.infoTagsWeapon ~= false
+			local showGear = config.infoTagsGear ~= false
+			local showDist = config.infoTagsDistance ~= false
+			local showCrown = config.infoTagsCrown ~= false
+
+			tagCount = math.min(#infoTagList, MAX_INFO_TAGS)
+			for i = 1, tagCount do
+				local item = infoTagList[i]
+				local entry = getOrCreateInfoTag(gui, i)
+				local enemy = item.model
+				local hum = item.hum
+
+				entry.root.Position = UDim2.fromOffset(item.sx, item.sy - 6)
+
+				local crownStreak, crownColor = 0, nil
+				if showCrown and not item.isBot then
+					crownStreak, crownColor = getCrownStreakForCharacter(enemy)
+				end
+
+				local name = getEnemyDisplayName(enemy)
+				if item.isBot then
+					name = "[B] " .. name
+				elseif crownStreak >= 1 then
+					name = string.format("★%d %s", crownStreak, name)
+				end
+
+				local statusTag = ""
+				if item.knocked then
+					statusTag = " [KNOCK]"
+				elseif enemy:GetAttribute("Reviving") == true then
+					statusTag = " [REV]"
+				elseif type(enemy:GetAttribute("UsingItem")) == "string" then
+					statusTag = " [HEAL]"
+				elseif enemy:GetAttribute("Reloading") == true then
+					statusTag = " [RLD]"
+				end
+
+				entry.topLbl.Text = showDist
+					and string.format("%s%s · %d st", name, statusTag, math.floor(item.dist + 0.5))
+					or (name .. statusTag)
+				entry.topLbl.TextColor3 = crownColor or COLOR_TEXT_WHITE
+
+				local hpFrac, barColor
+				if item.knocked then
+					local knockHp = tonumber(enemy:GetAttribute("KnockHP")) or hum.Health
+					hpFrac = math.clamp(knockHp / 100, 0, 1)
+					barColor = COLOR_KNOCKED
+				else
+					local maxHp = hum.MaxHealth > 0 and hum.MaxHealth or 100
+					hpFrac = math.clamp(hum.Health / maxHp, 0, 1)
+					barColor = hpFrac > 0.6 and COLOR_HP_HIGH or (hpFrac > 0.3 and COLOR_HP_MID or COLOR_HP_LOW)
+				end
+				entry.hpFill.Size = UDim2.fromScale(hpFrac, 1)
+				entry.hpFill.BackgroundColor3 = barColor
+
+				if item.aiming then
+					entry.stroke.Color = COLOR_AIMED
+					entry.stroke.Thickness = 1.6
+				elseif crownColor then
+					entry.stroke.Color = crownColor
+					entry.stroke.Thickness = 1.4
+				elseif item.knocked then
+					entry.stroke.Color = COLOR_KNOCKED
+					entry.stroke.Thickness = 1.2
+				elseif item.isBot then
+					entry.stroke.Color = COLOR_BOT
+					entry.stroke.Thickness = 1
+				else
+					entry.stroke.Color = Color3.fromRGB(52, 60, 78)
+					entry.stroke.Thickness = 1
+				end
+
+				if showWeapon then
+					entry.weaponLbl.Text = getWeaponDisplayName(enemy:GetAttribute("Equipped")) or "Unarmed"
+					entry.weaponLbl.Visible = true
+				else
+					entry.weaponLbl.Visible = false
+				end
+
+				if showGear then
+					local hLv, vLv = getEnemyGearCached(enemy, now)
+					if hLv > 0 or vLv > 0 then
+						local parts = {}
+						if hLv > 0 then
+							table.insert(parts, "H" .. tostring(hLv))
+						end
+						if vLv > 0 then
+							table.insert(parts, "V" .. tostring(vLv))
+						end
+						entry.gearLbl.Text = table.concat(parts, " ")
+						entry.gearLbl.TextColor3 = TIER_COLORS[math.max(hLv, vLv)] or TIER_COLORS[1]
+						entry.gearLbl.Visible = true
+					else
+						entry.gearLbl.Text = "No Armor"
+						entry.gearLbl.TextColor3 = COLOR_TEXT_MUTED
+						entry.gearLbl.Visible = true
+					end
+				else
+					entry.gearLbl.Visible = false
+				end
+
+				entry.root.Visible = true
+			end
+		end
+		for i = tagCount + 1, #infoTagPool do
+			local e = infoTagPool[i]
+			if e then
+				e.root.Visible = false
+			end
+		end
+
+		-- Render 4: Live Grenade / Throwable Warning
+		renderGrenadeMarkers(gui, camera, camCF, camPos, vp, cx, cy, localEyePos, now)
+	end
+
 	local function stopLoop()
 		if renderConn then
 			renderConn:Disconnect()
@@ -1569,9 +1911,10 @@ local function createController(config, opts)
 			end)
 			hudGui = nil
 		end
-		aimBanner = nil
-		aimEdgeLeft = nil
-		aimEdgeRight = nil
+		for k in pairs(ui) do
+			ui[k] = nil
+		end
+		alertedRecallKey = nil
 		table.clear(arrowPool)
 		table.clear(infoTagPool)
 		table.clear(grenadePool)
@@ -1607,17 +1950,6 @@ local function createController(config, opts)
 			wsAddConn:Disconnect()
 			wsAddConn = nil
 		end
-		if projFolderConn then
-			projFolderConn:Disconnect()
-			projFolderConn = nil
-		end
-		if alertSoundObj then
-			pcall(function()
-				alertSoundObj:Destroy()
-			end)
-			alertSoundObj = nil
-		end
-		table.clear(projectiles)
 	end
 
 	return ctrl

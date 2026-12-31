@@ -3,13 +3,14 @@
   Loaded via functions/load_module.lua ("games/dropzone_lobby").
 
   Supports:
-    - Auto-Claim free Community rewards (CommunityAction: Check/Claim) and sync/clear
-      unseen Season Pass / Quest / Christmas / Rank notifications (never spends currency)
-    - Live Quest Progress Summary (Daily, Weekly, and Christmas Quests via QuestState & ChristmasClientService)
+    - Auto-Claim free Daily Rewards (DailyAction: Claim — never spends DZ/Robux)
+    - Auto-Claim free Community group rewards (CommunityAction: Check/Claim)
+    - Sync/clear unseen Season Pass / Quest / Rank notifications
+    - Live Daily Streak & Quest Progress Summary (Daily/Weekly Quests, Season Level, DZ balance)
     - Auto Ready / Quick Requeue when in Lobby (LobbyClientService / LobbyAction)
     - Auto Exit to Lobby on Match End / Elimination (MatchResult / UI_Results -> ExitMatch)
     - Auto Deathmatch Rematch (DeathmatchResult -> DeathmatchAction Rematch)
-    - Quick Lobby Mode / Perspective / Fill / Map switcher
+    - Quick Lobby Game (Classic / Deathmatch), Mode, Perspective, Fill & Map switcher
 ]]
 
 local cloneref = (cloneref or clonereference or function(instance)
@@ -68,14 +69,15 @@ local function createController(config, opts)
 
 	local lobbySvc = nil
 	local lobbyProbed = false
-	local christmasSvc = nil
-	local christmasProbed = false
+	local dailyStateMod = nil
+	local dailyStateProbed = false
 	local rewardSvc = nil
 	local rewardProbed = false
 
 	local lastQuestState = nil
 	local lastCommunityState = nil
 	local lastSeasonState = nil
+	local lastDailyState = nil
 	local lastLobbyState = nil
 
 	local conns = {}
@@ -83,6 +85,7 @@ local function createController(config, opts)
 	local heartbeatConn = nil
 	local lastTickAt = 0
 	local lastClaimAt = 0
+	local lastDailyClaimTryAt = 0
 	local lobbyEnteredAt = nil
 	local autoReadySentForSession = false
 	local matchResultAt = nil
@@ -108,21 +111,21 @@ local function createController(config, opts)
 		return lobbySvc
 	end
 
-	local function resolveChristmasService()
-		if christmasProbed then
-			return christmasSvc
+	local function resolveDailyStateMod()
+		if dailyStateProbed then
+			return dailyStateMod
 		end
-		christmasProbed = true
+		dailyStateProbed = true
 		local modScript = resolveRelocatedPath({
-			"Systems", "Progression", "ChristmasSystem", "SystemPackage", "ChristmasClientService",
+			"Systems", "Gameplay", "LobbySystem", "SystemPackage", "LobbyScreen", "DailyRewards", "State",
 		})
 		if modScript and modScript:IsA("ModuleScript") then
 			local ok, mod = pcall(require, modScript)
 			if ok and type(mod) == "table" then
-				christmasSvc = mod
+				dailyStateMod = mod
 			end
 		end
-		return christmasSvc
+		return dailyStateMod
 	end
 
 	local function resolveRewardService()
@@ -140,6 +143,18 @@ local function createController(config, opts)
 			end
 		end
 		return rewardSvc
+	end
+
+	local function getDailyState()
+		local mod = resolveDailyStateMod()
+		if mod and type(mod.get) == "function" then
+			local ok, st = pcall(mod.get)
+			if ok and type(st) == "table" then
+				lastDailyState = st
+				return st
+			end
+		end
+		return lastDailyState
 	end
 
 	local function isInLobbyNow()
@@ -206,46 +221,65 @@ local function createController(config, opts)
 	-- ====================================================================
 	--                  CLAIM / SYNC / QUEST SUMMARY
 	-- ====================================================================
+	local function tryClaimDailyReward(force)
+		local daily = getDailyState()
+		if type(daily) == "table" and daily.claimed == true then
+			return false
+		end
+		local now = os.clock()
+		if not force and (now - lastDailyClaimTryAt) < 10 then
+			return false
+		end
+		lastDailyClaimTryAt = now
+
+		local mod = resolveDailyStateMod()
+		if mod and type(mod.ask) == "function" then
+			local ok = pcall(mod.ask, "Claim")
+			if ok then
+				return true
+			end
+		end
+		return fireRemote("DailyAction", { action = "Claim" })
+	end
+
 	function ctrl.claimAllNow(silent)
 		local actionsRun = 0
 
-		-- 1. Free Community group reward check & claim (never spends currency)
-		if fireRemote("CommunityAction", { action = "Get" }) then
-			actionsRun = actionsRun + 1
-		end
-		fireRemote("CommunityAction", { action = "Check" })
-		if type(lastCommunityState) ~= "table" or lastCommunityState.claimed ~= true then
-			if fireRemote("CommunityAction", { action = "Claim" }) then
+		-- 1. Free Daily Reward claim (never spends DZ or Robux; never calls Restore)
+		if config.claimDaily ~= false then
+			if tryClaimDailyReward(true) then
 				actionsRun = actionsRun + 1
 			end
 		end
 
-		-- 2. Sync Season Pass, Quests, and clear unseen reward badges
-		if fireRemote("SeasonAction", { action = "Get" }) then
-			actionsRun = actionsRun + 1
-		end
-		fireRemote("SeasonAction", { action = "Seen" })
-
-		-- 3. Sync Rank rewards state
-		if fireRemote("RankAction", { action = "Get" }) then
-			actionsRun = actionsRun + 1
-		end
-
-		-- 4. Clear unseen Christmas Pass reward indicator
-		local xmas = resolveChristmasService()
-		if xmas and type(xmas.hasUnseen) == "function" then
-			local okUnseen, hasUnseen = pcall(xmas.hasUnseen)
-			if okUnseen and hasUnseen == true then
-				if fireRemote("ChristmasSeen") then
+		-- 2. Free Community group reward check & claim (never spends currency)
+		if config.claimCommunity ~= false then
+			if fireRemote("CommunityAction", { action = "Get" }) then
+				actionsRun = actionsRun + 1
+			end
+			fireRemote("CommunityAction", { action = "Check" })
+			if type(lastCommunityState) ~= "table" or lastCommunityState.claimed ~= true then
+				if fireRemote("CommunityAction", { action = "Claim" }) then
 					actionsRun = actionsRun + 1
 				end
+			end
+		end
+
+		-- 3. Sync Season Pass, Quests, and Rank state & clear unseen badges
+		if config.syncPassRank ~= false then
+			if fireRemote("SeasonAction", { action = "Get" }) then
+				actionsRun = actionsRun + 1
+			end
+			fireRemote("SeasonAction", { action = "Seen" })
+			if fireRemote("RankAction", { action = "Get" }) then
+				actionsRun = actionsRun + 1
 			end
 		end
 
 		if not silent then
 			notifyFn({
 				Title = "Dropzone Lobby",
-				Content = string.format("Synced quests/season/rank & checked free claims (%d actions)", actionsRun),
+				Content = string.format("Checked Daily/Community claims & synced quests/season/rank (%d actions)", actionsRun),
 			})
 		end
 		return actionsRun
@@ -273,6 +307,18 @@ local function createController(config, opts)
 		fireRemote("SeasonAction", { action = "Get" })
 
 		local lines = {}
+		local daily = getDailyState()
+		if type(daily) == "table" then
+			local streak = tonumber(daily.streak) or 0
+			local status = daily.claimed == true and "Claimed" or "Ready!"
+			table.insert(lines, string.format("Streak: %dd (%s)", streak, status))
+		end
+
+		local dz = LocalPlayer and tonumber(LocalPlayer:GetAttribute("DZ"))
+		if dz ~= nil then
+			table.insert(lines, string.format("DZ: %d", math.floor(dz)))
+		end
+
 		if type(lastQuestState) == "table" then
 			local dDone, dTot = countQuestGroup(lastQuestState.daily or lastQuestState.Daily)
 			local wDone, wTot = countQuestGroup(lastQuestState.weekly or lastQuestState.Weekly)
@@ -284,22 +330,13 @@ local function createController(config, opts)
 			end
 		end
 
-		local xmas = resolveChristmasService()
-		if xmas and type(xmas.getQuests) == "function" then
-			local okQ, qList = pcall(xmas.getQuests)
-			if okQ and type(qList) == "table" and #qList > 0 then
-				local xDone, xTot = countQuestGroup(qList)
-				table.insert(lines, string.format("Christmas: %d/%d", xDone, xTot))
-			end
-		end
-
 		if type(lastSeasonState) == "table" and tonumber(lastSeasonState.level) then
 			table.insert(lines, string.format("Season Lv.%d", math.floor(tonumber(lastSeasonState.level))))
 		end
 
 		notifyFn({
-			Title = "Quest Progress",
-			Content = #lines > 0 and table.concat(lines, " · ") or "Waiting for QuestState sync (try again in Lobby)",
+			Title = "Rewards & Quests",
+			Content = #lines > 0 and table.concat(lines, " · ") or "Waiting for Lobby state sync (try again in Lobby)",
 			Duration = 5,
 		})
 	end
@@ -341,8 +378,14 @@ local function createController(config, opts)
 		return fireRemote("LobbyAction", { action = "ExitMatch" })
 	end
 
-	function ctrl.applyLobbyPrefs(mode, perspective, fill, mapName)
+	function ctrl.applyLobbyPrefs(mode, perspective, fill, mapName, gameType)
 		local lSvc = resolveLobbyService()
+		if type(gameType) == "string" and (gameType == "Classic" or gameType == "Deathmatch") then
+			fireRemote("LobbyAction", { action = "SetGame", game = gameType })
+		end
+		if gameType == "Deathmatch" then
+			return
+		end
 		if type(mode) == "string" and mode ~= "" then
 			if lSvc and type(lSvc.setMode) == "function" then
 				pcall(lSvc.setMode, mode)
@@ -382,6 +425,18 @@ local function createController(config, opts)
 		end
 		listenersAttached = true
 
+		local dailyRem = getRemote("DailyState")
+		if dailyRem then
+			table.insert(conns, dailyRem.OnClientEvent:Connect(function(payload)
+				if type(payload) == "table" then
+					lastDailyState = payload
+					if config.autoClaim == true and config.claimDaily ~= false and payload.claimed ~= true and isInLobbyNow() then
+						tryClaimDailyReward(false)
+					end
+				end
+			end))
+		end
+
 		local questRem = getRemote("QuestState")
 		if questRem then
 			table.insert(conns, questRem.OnClientEvent:Connect(function(payload)
@@ -396,7 +451,7 @@ local function createController(config, opts)
 			table.insert(conns, commRem.OnClientEvent:Connect(function(payload)
 				if type(payload) == "table" then
 					lastCommunityState = payload
-					if config.autoClaim == true and payload.claimed ~= true and payload.eligible == true then
+					if config.autoClaim == true and config.claimCommunity ~= false and payload.claimed ~= true and payload.eligible == true then
 						fireRemote("CommunityAction", { action = "Claim" })
 					end
 				end

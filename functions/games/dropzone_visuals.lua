@@ -1,13 +1,17 @@
 --[[
-  Visuals, Visibility Enhancers, StreamSight & Camera FOV/Zoom Booster for Dropzone.
+  Visuals, Visibility Enhancers, Combat Screen Clarity, StreamSight & Camera FOV/Zoom Booster for Dropzone.
   Loaded via functions/load_module.lua ("games/dropzone_visuals").
 
   Hooks Dropzone's actual presentation systems:
     - Lighting / Atmosphere / PostFX / Terrain (LightingConfig / GraphicsClientService)
-    - Christmas Snowfall (Snowfall.setPaused + CurrentCamera.ChristmasSnowfall)
     - Foliage clutter (Workspace.Map.Nature / Vegetation + Terrain.GrassLength)
+    - Combat Screen Clarity:
+        * Anti-Flashbang (BallisticsFx.blind hook + PlayerGui.CombatFlash)
+        * Zone & Damage Screen FX (ZoneTint, ZoneBlur, UI_ZoneShock, CombatLowHP, CombatDamageFx, CombatDownedVignette, CombatShotEdges)
+        * Smoke Grenade Clouds (Workspace.FX.SmokeCloud particle emitters)
+        * Scope Peripheral Frost (PlayerGui.CombatScope.Frost, preserving Lens reticle)
     - StreamSight enemy occlusion (Workspace.Live Occluded attribute + ViewDistance)
-    - LowTextures & FarViewFX (GraphicsClientService / LowTextures / ShadowLod)
+    - LowTextures & FarViewFX (GraphicsClientService / LowTextures)
     - Camera FOV & Scope / Spotting Zoom Booster (CameraClientService)
 ]]
 
@@ -26,19 +30,15 @@ local ReplicatedStorage = cloneref(game:GetService("ReplicatedStorage"))
 local LocalPlayer = Players.LocalPlayer
 
 local FOV_STEP_NAME = "SempatDropzoneVisualsFov"
+local CLARITY_STEP_NAME = "SempatDropzoneVisualsClarity"
 local NATURE_FOLDERS = { "Nature", "Vegetation" }
+local SUPPRESSED_LIGHTING_FX = { "ZoneTint", "ZoneBlur", "CombatLowHP", "CombatDowned" }
+local SUPPRESSED_SCREEN_GUIS = { "UI_ZoneShock", "CombatDamageFx", "CombatDownedVignette", "CombatShotEdges" }
 
 local function safeSet(inst, prop, val)
 	return pcall(function()
 		inst[prop] = val
 	end)
-end
-
-local function safeGet(inst, prop)
-	local ok, val = pcall(function()
-		return inst[prop]
-	end)
-	return ok and val or nil
 end
 
 local function resolveRelocatedPath(segments)
@@ -64,6 +64,9 @@ local function createController(config)
 	local foliageParts = {}
 	local foliageConns = {}
 	local treeShadowOriginals = setmetatable({}, { __mode = "k" })
+	local smokeOriginals = setmetatable({}, { __mode = "k" })
+	local smokeEmitters = {}
+	local smokeConns = {}
 
 	local liveOcclConns = {}
 	local liveFolderAddConn = nil
@@ -71,10 +74,12 @@ local function createController(config)
 	local wsChildConn = nil
 	local lightingMaintConn = nil
 	local fovBound = false
+	local clarityBound = false
 	local spotZoomActive = false
 
-	local snowfallMod = nil
-	local snowfallProbed = false
+	local ballisticsFxMod = nil
+	local ballisticsFxHooked = false
+	local ballisticsFxTriedAt = 0
 	local cameraService = nil
 	local lastCamTry = 0
 	local lowTexturesMod = nil
@@ -122,21 +127,42 @@ local function createController(config)
 		safeSet(inst, prop, val)
 	end
 
-	local function resolveSnowfall()
-		if snowfallProbed then
-			return snowfallMod
+	local function resolveBallisticsFx()
+		if ballisticsFxMod then
+			return ballisticsFxMod
 		end
-		snowfallProbed = true
+		local now = os.clock()
+		if (now - ballisticsFxTriedAt) < 1.5 then
+			return nil
+		end
+		ballisticsFxTriedAt = now
 		local modScript = resolveRelocatedPath({
-			"Systems", "Progression", "ChristmasSystem", "SystemPackage", "Snowfall",
+			"Systems", "Gameplay", "WeaponSystem", "SystemPackage", "BallisticsFx",
 		})
 		if modScript and modScript:IsA("ModuleScript") then
 			local ok, mod = pcall(require, modScript)
 			if ok and type(mod) == "table" then
-				snowfallMod = mod
+				ballisticsFxMod = mod
 			end
 		end
-		return snowfallMod
+		return ballisticsFxMod
+	end
+
+	local function ensureNoFlashHook()
+		if ballisticsFxHooked then
+			return
+		end
+		local mod = resolveBallisticsFx()
+		if mod and type(mod.blind) == "function" then
+			ballisticsFxHooked = true
+			local origBlind = mod.blind
+			mod.blind = function(...)
+				if config.noFlash == true then
+					return
+				end
+				return origBlind(...)
+			end
+		end
 	end
 
 	local function resolveCameraService()
@@ -219,7 +245,10 @@ local function createController(config)
 	end
 
 	local function applyLightingSetting()
-		local cc = Lighting:FindFirstChildOfClass("ColorCorrectionEffect")
+		local cc = Lighting:FindFirstChild("ColorCorrection")
+		if not (cc and cc:IsA("ColorCorrectionEffect")) then
+			cc = Lighting:FindFirstChildOfClass("ColorCorrectionEffect")
+		end
 		local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
 		local sunRays = Lighting:FindFirstChildOfClass("SunRaysEffect")
 		local dof = Lighting:FindFirstChildOfClass("DepthOfFieldEffect")
@@ -301,27 +330,180 @@ local function createController(config)
 	end
 
 	-- ====================================================================
-	--                           SNOWFALL
+	--                     COMBAT SCREEN CLARITY & SMOKE
 	-- ====================================================================
-	local function applySnowfallSetting()
-		local sf = resolveSnowfall()
-		if sf and type(sf.setPaused) == "function" then
-			pcall(sf.setPaused, config.noSnow == true)
+	local function suppressSmokeEmitter(emitter)
+		if not (emitter and emitter:IsA("ParticleEmitter")) then
+			return
 		end
+		if smokeOriginals[emitter] == nil then
+			smokeOriginals[emitter] = emitter.Enabled
+			table.insert(smokeEmitters, emitter)
+		end
+		emitter.Enabled = false
+		pcall(emitter.Clear, emitter)
+	end
 
-		local cam = Workspace.CurrentCamera
-		local snowFolder = cam and cam:FindFirstChild("ChristmasSnowfall")
-		if snowFolder then
-			for _, desc in ipairs(snowFolder:GetDescendants()) do
-				if desc:IsA("ParticleEmitter") then
-					if config.noSnow == true then
-						desc.Enabled = false
-						pcall(desc.Clear, desc)
-					else
-						desc.Enabled = true
+	local function suppressSmokeCloud(cloudInst)
+		if not (cloudInst and cloudInst.Name == "SmokeCloud") then
+			return
+		end
+		for _, desc in ipairs(cloudInst:GetDescendants()) do
+			if desc:IsA("ParticleEmitter") then
+				suppressSmokeEmitter(desc)
+			end
+		end
+	end
+
+	local function clearSmokeConnections()
+		for i = 1, #smokeConns do
+			pcall(smokeConns[i].Disconnect, smokeConns[i])
+		end
+		table.clear(smokeConns)
+	end
+
+	local function bindFxFolderForSmoke(fxFolder)
+		clearSmokeConnections()
+		if not fxFolder then
+			return
+		end
+		for _, child in ipairs(fxFolder:GetChildren()) do
+			if child.Name == "SmokeCloud" then
+				suppressSmokeCloud(child)
+			end
+		end
+		table.insert(smokeConns, fxFolder.ChildAdded:Connect(function(child)
+			if config.noSmoke == true and child.Name == "SmokeCloud" then
+				suppressSmokeCloud(child)
+				table.insert(smokeConns, child.DescendantAdded:Connect(function(desc)
+					if config.noSmoke == true and desc:IsA("ParticleEmitter") then
+						suppressSmokeEmitter(desc)
+					end
+				end))
+			end
+		end))
+	end
+
+	local function applySmokeSetting()
+		if config.noSmoke == true then
+			local fxFolder = Workspace:FindFirstChild("FX")
+			if fxFolder then
+				bindFxFolderForSmoke(fxFolder)
+			end
+		else
+			clearSmokeConnections()
+			for i = #smokeEmitters, 1, -1 do
+				local em = smokeEmitters[i]
+				local origEnabled = em and smokeOriginals[em]
+				if em and em.Parent and origEnabled ~= nil then
+					safeSet(em, "Enabled", origEnabled)
+				end
+				if em then
+					smokeOriginals[em] = nil
+				end
+				smokeEmitters[i] = nil
+			end
+		end
+	end
+
+	local function stepCombatClarity()
+		local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+
+		if config.noFlash == true then
+			ensureNoFlashHook()
+			if pg then
+				local flashGui = pg:FindFirstChild("CombatFlash")
+				if flashGui and flashGui:IsA("ScreenGui") then
+					if flashGui.Enabled then
+						flashGui.Enabled = false
+					end
+					local flashFrame = flashGui:FindFirstChild("Flash")
+					if flashFrame and flashFrame:IsA("Frame") and flashFrame.BackgroundTransparency < 1 then
+						flashFrame.BackgroundTransparency = 1
 					end
 				end
 			end
+		end
+
+		if config.clearScreenFx == true then
+			for i = 1, #SUPPRESSED_LIGHTING_FX do
+				local fx = Lighting:FindFirstChild(SUPPRESSED_LIGHTING_FX[i])
+				if fx then
+					if fx:IsA("PostEffect") and fx.Enabled then
+						fx.Enabled = false
+					end
+					if fx:IsA("BlurEffect") and fx.Size > 0 then
+						fx.Size = 0
+					end
+				end
+			end
+			if pg then
+				for i = 1, #SUPPRESSED_SCREEN_GUIS do
+					local gui = pg:FindFirstChild(SUPPRESSED_SCREEN_GUIS[i])
+					if gui and gui:IsA("ScreenGui") and gui.Enabled then
+						gui.Enabled = false
+					end
+				end
+			end
+		end
+
+		if config.clearScope == true and pg then
+			local scopeGui = pg:FindFirstChild("CombatScope")
+			local frost = scopeGui and scopeGui:FindFirstChild("Frost")
+			if frost and frost:IsA("GuiObject") and frost.Visible then
+				frost.Visible = false
+			end
+		end
+	end
+
+	local function restoreCombatClarityVisuals()
+		local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if pg then
+			if config.clearScope ~= true then
+				local scopeGui = pg:FindFirstChild("CombatScope")
+				local frost = scopeGui and scopeGui:FindFirstChild("Frost")
+				if frost and frost:IsA("GuiObject") then
+					frost.Visible = true
+				end
+			end
+			if config.noFlash ~= true then
+				local flashGui = pg:FindFirstChild("CombatFlash")
+				if flashGui and flashGui:IsA("ScreenGui") then
+					flashGui.Enabled = true
+				end
+			end
+		end
+	end
+
+	local function needsClarityStep()
+		return config.noFlash == true
+			or config.clearScreenFx == true
+			or config.clearScope == true
+	end
+
+	local function syncClarityBinding()
+		if config.noFlash == true then
+			ensureNoFlashHook()
+		end
+		if needsClarityStep() then
+			if not clarityBound then
+				clarityBound = true
+				pcall(function()
+					RunService:UnbindFromRenderStep(CLARITY_STEP_NAME)
+				end)
+				RunService:BindToRenderStep(CLARITY_STEP_NAME, Enum.RenderPriority.Camera.Value + 8, function()
+					pcall(stepCombatClarity)
+				end)
+			end
+			pcall(stepCombatClarity)
+		else
+			if clarityBound then
+				clarityBound = false
+				pcall(function()
+					RunService:UnbindFromRenderStep(CLARITY_STEP_NAME)
+				end)
+			end
+			pcall(restoreCombatClarityVisuals)
 		end
 	end
 
@@ -481,27 +663,38 @@ local function createController(config)
 		end)
 	end
 
+	local function ensureWorkspaceWatcher()
+		if wsChildConn then
+			return
+		end
+		wsChildConn = Workspace.ChildAdded:Connect(function(child)
+			if child.Name == "Live" and config.disableStreamOcclusion == true then
+				bindLiveOcclusionFolder(child)
+			elseif child.Name == "FX" and config.noSmoke == true then
+				bindFxFolderForSmoke(child)
+			elseif child.Name == "FarViewFX" and config.disableFarView == true then
+				for _, desc in ipairs(child:GetDescendants()) do
+					if desc:IsA("BasePart") or desc:IsA("Texture") then
+						safeSet(desc, "Transparency", 1)
+					end
+				end
+			end
+		end)
+	end
+
 	local function applyStreamSightSetting()
 		if config.disableStreamOcclusion == true then
 			local live = Workspace:FindFirstChild("Live")
 			if live then
 				bindLiveOcclusionFolder(live)
 			end
-			if not wsChildConn then
-				wsChildConn = Workspace.ChildAdded:Connect(function(child)
-					if child.Name == "Live" and config.disableStreamOcclusion == true then
-						bindLiveOcclusionFolder(child)
-					elseif child.Name == "FarViewFX" and config.disableFarView == true then
-						for _, desc in ipairs(child:GetDescendants()) do
-							if desc:IsA("BasePart") or desc:IsA("Texture") then
-								safeSet(desc, "Transparency", 1)
-							end
-						end
-					end
-				end)
-			end
+			ensureWorkspaceWatcher()
 		else
 			stopStreamOcclusionOverride()
+		end
+
+		if config.noSmoke == true or config.disableFarView == true then
+			ensureWorkspaceWatcher()
 		end
 
 		if config.viewDistanceOverride == true then
@@ -643,11 +836,11 @@ local function createController(config)
 	-- ====================================================================
 	local function needsMaint()
 		return config.noFog == true
-			or config.noSnow == true
 			or config.brightDaylight == true
 			or config.disableClouds == true
 			or config.disableFarView == true
 			or config.viewDistanceOverride == true
+			or config.noSmoke == true
 	end
 
 	local function syncMaintLoop()
@@ -665,11 +858,18 @@ local function createController(config)
 					if config.brightDaylight == true then
 						pcall(applyLightingSetting)
 					end
-					if config.noSnow == true then
-						pcall(applySnowfallSetting)
-					end
 					if config.disableClouds == true then
 						pcall(applyCloudsSetting)
+					end
+					if config.noSmoke == true then
+						local fxFolder = Workspace:FindFirstChild("FX")
+						if fxFolder then
+							for _, child in ipairs(fxFolder:GetChildren()) do
+								if child.Name == "SmokeCloud" then
+									pcall(suppressSmokeCloud, child)
+								end
+							end
+						end
 					end
 					if config.disableFarView == true then
 						local farFx = Workspace:FindFirstChild("FarViewFX")
@@ -697,9 +897,10 @@ local function createController(config)
 		pcall(applyFogSetting)
 		pcall(applyLightingSetting)
 		pcall(applyCloudsSetting)
-		pcall(applySnowfallSetting)
 		pcall(applyFoliageSetting)
+		pcall(applySmokeSetting)
 		pcall(applyStreamSightSetting)
+		syncClarityBinding()
 		syncFovBinding()
 		syncMaintLoop()
 	end
@@ -707,11 +908,14 @@ local function createController(config)
 	function ctrl.applyPreset(presetName)
 		if presetName == "Spotting Clarity" then
 			config.noFog = true
-			config.noSnow = true
 			config.brightDaylight = true
 			config.clockTime = 14
 			config.reduceFoliage = true
 			config.foliageTransparency = 0.85
+			config.noFlash = true
+			config.clearScreenFx = true
+			config.clearScope = true
+			config.noSmoke = false
 			config.disableStreamOcclusion = true
 			config.viewDistanceOverride = true
 			config.viewDistance = 2000
@@ -721,11 +925,14 @@ local function createController(config)
 			config.lowParticles = false
 		elseif presetName == "Max FPS" then
 			config.noFog = true
-			config.noSnow = true
 			config.brightDaylight = true
 			config.clockTime = 14
 			config.reduceFoliage = true
 			config.foliageTransparency = 1.0
+			config.noFlash = false
+			config.clearScreenFx = true
+			config.clearScope = false
+			config.noSmoke = false
 			config.disableStreamOcclusion = false
 			config.viewDistanceOverride = true
 			config.viewDistance = 600
@@ -736,9 +943,12 @@ local function createController(config)
 		else
 			-- Default (Restore)
 			config.noFog = false
-			config.noSnow = false
 			config.brightDaylight = false
 			config.reduceFoliage = false
+			config.noFlash = false
+			config.clearScreenFx = false
+			config.clearScope = false
+			config.noSmoke = false
 			config.disableStreamOcclusion = false
 			config.viewDistanceOverride = false
 			config.disableFarView = false
@@ -751,9 +961,12 @@ local function createController(config)
 
 	function ctrl.destroy()
 		config.noFog = false
-		config.noSnow = false
 		config.brightDaylight = false
 		config.reduceFoliage = false
+		config.noFlash = false
+		config.clearScreenFx = false
+		config.clearScope = false
+		config.noSmoke = false
 		config.disableStreamOcclusion = false
 		config.viewDistanceOverride = false
 		config.disableFarView = false

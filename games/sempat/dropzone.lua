@@ -575,9 +575,9 @@ local localPlayerTabHandle = createLocalPlayerTab(Window, mountNotify, {
     },
 })
 
--- */  Main Tab  /* --
-local function createMainTab()
-    local MainTab = Window:CreateTab("Main", "crosshair")
+-- */  Combat Tab  /* --
+local function createCombatTab()
+    local MainTab = Window:CreateTab("Combat", "crosshair")
 
     local AIMBOT_PRE_STEP_NAME = "SempatDropzoneAimbotPre"
     local AIMBOT_POST_STEP_NAME = "SempatDropzoneAimbotPost"
@@ -601,6 +601,7 @@ local function createMainTab()
         "Nearby",
         "Lowest HP",
         "Players First",
+        "Crowned First",
         "Knocked First",
     }
 
@@ -1386,6 +1387,21 @@ local function createMainTab()
         return humanoid and humanoid.Health or math.huge
     end
 
+    local function getEnemyCrownStreak(model)
+        local plr = Players:GetPlayerFromCharacter(model)
+        if not plr then
+            local uid = model:GetAttribute("UserId")
+            if type(uid) == "number" then
+                plr = Players:GetPlayerByUserId(uid)
+            end
+        end
+        if not plr then
+            return 0
+        end
+        local streak = tonumber(plr:GetAttribute("Crown")) or 0
+        return streak >= 1 and math.floor(streak) or 0
+    end
+
     local function scoreEnemyCandidate(enemyModel, screenDist, worldDist)
         local mode = string.lower(tostring(aimbotTargetPriority or "crosshair"))
         local knocked = enemyModel:GetAttribute("Knocked") == true
@@ -1397,6 +1413,12 @@ local function createMainTab()
         elseif mode == "players first" then
             local isBot = enemyModel:GetAttribute("IsBot") == true
             return isBot and 1 or 0, screenDist, worldDist
+        elseif mode == "crowned first" then
+            local streak = getEnemyCrownStreak(enemyModel)
+            if streak >= 1 and not knocked then
+                return 0, -streak, screenDist
+            end
+            return knocked and 2 or 1, screenDist, worldDist
         elseif mode == "knocked first" then
             return knocked and 0 or 1, screenDist, worldDist
         end
@@ -2113,7 +2135,7 @@ local function createMainTab()
         end
     end
 
-    MainTab:CreateSection("Combat")
+    MainTab:CreateSection("Aimbot & Shooting")
 
     local aimbotToggle
     local function formatAimbotSummary()
@@ -2458,408 +2480,173 @@ local function createMainTab()
         end,
     })
 
-    local function setupRadarSection()
-        local RADAR_LAYER_NAME = "SempatDropzoneRadarLayer"
-        local COLOR_PLAYER = Color3.fromRGB(255, 50, 65)
-        local COLOR_PLAYER_KNOCKED = Color3.fromRGB(190, 55, 70)
-        local COLOR_BOT = Color3.fromRGB(205, 85, 255)
-        local COLOR_BOT_KNOCKED = Color3.fromRGB(145, 70, 185)
-        local COLOR_STROKE_NORMAL = Color3.fromRGB(0, 0, 0)
-        local COLOR_STROKE_KNOCKED = Color3.fromRGB(255, 255, 255)
+    local function setupCombatUtilitiesSection()
+        local autoDoorsEnabled = false
+        local autoDoorsConn = nil
+        local lastDoorTick = 0
+        local doorCooldowns = setmetatable({}, { __mode = "k" })
+        local doorSvcCache = nil
+        local lastDoorSvcTry = 0
+        local healSvcCache = nil
+        local lastHealSvcTry = 0
 
-        local radarEnabled = false
-        local radarIncludeBots = false
-        local radarConn = nil
-        local radarLastUpdate = 0
-        local radarUiLastCheck = 0
-        local radarMinimapContent = nil
-        local radarFullMapContent = nil
-        local radarTargets = {}
-
-        local mapRenderCache = nil
-        local mapRenderCheckedAt = 0
-        local fallbackMapSize = 7164
-        local fallbackMapCenterX = 0
-        local fallbackMapCenterZ = 0
-        local fallbackMapLoaded = false
-
-        local minimapLayer = nil
-        local minimapDots = {}
-        local fullMapLayer = nil
-        local fullMapDots = {}
-
-        local function resolveMapRender()
-            if mapRenderCache then
-                return mapRenderCache
+        local function resolveDoorService()
+            if doorSvcCache then
+                return doorSvcCache
             end
             local now = os.clock()
-            if (now - mapRenderCheckedAt) < 2 then
+            if (now - lastDoorSvcTry) < 1.5 then
                 return nil
             end
-            mapRenderCheckedAt = now
-
+            lastDoorSvcTry = now
             local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
             local systems = relocated and relocated:FindFirstChild("Systems")
             local gameplay = systems and systems:FindFirstChild("Gameplay")
-            local mapSystem = gameplay and gameplay:FindFirstChild("MapSystem")
-            local sysPkg = mapSystem and mapSystem:FindFirstChild("SystemPackage")
-            local modScript = sysPkg and sysPkg:FindFirstChild("MapRender")
+            local doorSys = gameplay and gameplay:FindFirstChild("DoorSystem")
+            local pkg = doorSys and doorSys:FindFirstChild("SystemPackage")
+            local modScript = pkg and pkg:FindFirstChild("DoorClientService")
             if modScript and modScript:IsA("ModuleScript") then
                 local ok, mod = pcall(require, modScript)
-                if ok and type(mod) == "table" and type(mod.toUV) == "function" then
-                    mapRenderCache = mod
+                if ok and type(mod) == "table" and type(mod.getTarget) == "function" and type(mod.toggle) == "function" then
+                    doorSvcCache = mod
                     return mod
                 end
             end
             return nil
         end
 
-        local function ensureFallbackMapBounds()
-            if fallbackMapLoaded then
-                return
+        local function resolveHealService()
+            if healSvcCache then
+                return healSvcCache
             end
-            fallbackMapLoaded = true
-
+            local now = os.clock()
+            if (now - lastHealSvcTry) < 1.5 then
+                return nil
+            end
+            lastHealSvcTry = now
             local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
-            local catalogs = relocated and relocated:FindFirstChild("Catalogs")
-            local mapDataScript = catalogs and catalogs:FindFirstChild("MapData")
-            if mapDataScript and mapDataScript:IsA("ModuleScript") then
-                local ok, data = pcall(require, mapDataScript)
-                if ok and type(data) == "table" then
-                    if tonumber(data.Size) and tonumber(data.Size) > 0 then
-                        fallbackMapSize = tonumber(data.Size)
-                    end
-                    local c = data.Center
-                    if typeof(c) == "Vector3" then
-                        fallbackMapCenterX = c.X
-                        fallbackMapCenterZ = c.Z
-                    elseif typeof(c) == "Vector2" then
-                        fallbackMapCenterX = c.X
-                        fallbackMapCenterZ = c.Y
-                    end
+            local systems = relocated and relocated:FindFirstChild("Systems")
+            local gameplay = systems and systems:FindFirstChild("Gameplay")
+            local healSys = gameplay and gameplay:FindFirstChild("HealSystem")
+            local pkg = healSys and healSys:FindFirstChild("SystemPackage")
+            local modScript = pkg and pkg:FindFirstChild("HealClientService")
+            if modScript and modScript:IsA("ModuleScript") then
+                local ok, mod = pcall(require, modScript)
+                if ok and type(mod) == "table" and type(mod.useQuick) == "function" then
+                    healSvcCache = mod
+                    return mod
                 end
-            end
-        end
-
-        local function worldToMapUV(worldX, worldZ)
-            local mapRender = resolveMapRender()
-            if mapRender then
-                local ok, u, v = pcall(mapRender.toUV, worldX, worldZ)
-                if ok and type(u) == "number" and type(v) == "number" then
-                    return u, v
-                end
-            end
-            ensureFallbackMapBounds()
-            local size = fallbackMapSize > 0 and fallbackMapSize or 7164
-            return (worldX - fallbackMapCenterX) / size + 0.5, (worldZ - fallbackMapCenterZ) / size + 0.5
-        end
-
-        local function getMinimapContent()
-            local playerGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
-            if not playerGui then
-                return nil
-            end
-            local hud = playerGui:FindFirstChild("UI_HUD")
-            if not (hud and hud:IsA("ScreenGui") and hud.Enabled) then
-                return nil
-            end
-            local root = hud:FindFirstChild("Root") or hud
-            local minimap = root:FindFirstChild("Minimap") or hud:FindFirstChild("Minimap", true)
-            if not (minimap and minimap:IsA("GuiObject") and minimap.Visible) then
-                return nil
-            end
-            local mapFrame = minimap:FindFirstChild("Map")
-            if not (mapFrame and mapFrame:IsA("GuiObject") and mapFrame.Visible) then
-                return nil
-            end
-            local content = mapFrame:FindFirstChild("Content")
-            if content and content:IsA("GuiObject") then
-                return content
             end
             return nil
         end
 
-        local function getFullMapContent()
-            local playerGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
-            if not playerGui then
-                return nil
-            end
-            local mapGui = playerGui:FindFirstChild("UI_Map")
-            if not (mapGui and mapGui:IsA("ScreenGui") and mapGui.Enabled) then
-                return nil
-            end
-            local root = mapGui:FindFirstChild("Root") or mapGui
-            local mapFrame = root:FindFirstChild("MapFrame") or mapGui:FindFirstChild("MapFrame", true)
-            local viewport = mapFrame and mapFrame:FindFirstChild("Viewport")
-            local content = viewport and viewport:FindFirstChild("Content")
-            if content and content:IsA("GuiObject") then
-                return content
-            end
-            return nil
-        end
-
-        local function ensureRadarLayer(content, cachedLayer, dotPool)
-            if cachedLayer and cachedLayer.Parent == content then
-                return cachedLayer
-            end
-            if cachedLayer then
-                pcall(function()
-                    cachedLayer:Destroy()
-                end)
-            end
-            table.clear(dotPool)
-
-            local existing = content:FindFirstChild(RADAR_LAYER_NAME)
-            if existing then
-                pcall(function()
-                    existing:Destroy()
-                end)
-            end
-
-            local layer = Instance.new("Frame")
-            layer.Name = RADAR_LAYER_NAME
-            layer.BackgroundTransparency = 1
-            layer.BorderSizePixel = 0
-            layer.ClipsDescendants = false
-            layer.Active = false
-            layer.Size = UDim2.fromScale(1, 1)
-            layer.Position = UDim2.fromScale(0, 0)
-            layer.ZIndex = 12
-            layer.Parent = content
-            return layer
-        end
-
-        local function getOrCreateDot(layer, dotPool, index, dotSize)
-            local entry = dotPool[index]
-            if entry and entry.frame and entry.frame.Parent == layer then
-                return entry
-            end
-
-            local dot = Instance.new("Frame")
-            dot.Name = "EnemyDot" .. tostring(index)
-            dot.AnchorPoint = Vector2.new(0.5, 0.5)
-            dot.Size = UDim2.fromOffset(dotSize, dotSize)
-            dot.BorderSizePixel = 0
-            dot.Active = false
-            dot.ZIndex = 12
-            dot.Visible = false
-            dot.Parent = layer
-
-            local corner = Instance.new("UICorner")
-            corner.CornerRadius = UDim.new(1, 0)
-            corner.Parent = dot
-
-            local stroke = Instance.new("UIStroke")
-            stroke.Thickness = 1.5
-            stroke.Transparency = 0.15
-            stroke.Color = COLOR_STROKE_NORMAL
-            stroke.Parent = dot
-
-            entry = {
-                frame = dot,
-                stroke = stroke,
-            }
-            dotPool[index] = entry
-            return entry
-        end
-
-        local function renderDotsOnLayer(layer, dotPool, targets, dotSize)
-            local count = #targets
-            for i = 1, count do
-                local t = targets[i]
-                local entry = getOrCreateDot(layer, dotPool, i, dotSize)
-                local frame = entry.frame
-                frame.Position = UDim2.fromScale(t.u, t.v)
-                if t.isBot then
-                    frame.BackgroundColor3 = t.knocked and COLOR_BOT_KNOCKED or COLOR_BOT
-                else
-                    frame.BackgroundColor3 = t.knocked and COLOR_PLAYER_KNOCKED or COLOR_PLAYER
-                end
-                entry.stroke.Color = t.knocked and COLOR_STROKE_KNOCKED or COLOR_STROKE_NORMAL
-                frame.Visible = true
-            end
-            for i = count + 1, #dotPool do
-                local entry = dotPool[i]
-                if entry and entry.frame then
-                    entry.frame.Visible = false
-                end
-            end
-        end
-
-        local function hideDotPool(dotPool)
-            for i = 1, #dotPool do
-                local entry = dotPool[i]
-                if entry and entry.frame then
-                    entry.frame.Visible = false
-                end
-            end
-        end
-
-        local function clearRadarLayers()
-            if minimapLayer then
-                pcall(function()
-                    minimapLayer:Destroy()
-                end)
-                minimapLayer = nil
-            end
-            table.clear(minimapDots)
-            if fullMapLayer then
-                pcall(function()
-                    fullMapLayer:Destroy()
-                end)
-                fullMapLayer = nil
-            end
-            table.clear(fullMapDots)
-            table.clear(radarTargets)
-            radarMinimapContent = nil
-            radarFullMapContent = nil
-        end
-
-        local function updateRadar()
-            if not radarEnabled then
+        local function stepAutoDoors()
+            if not autoDoorsEnabled then
                 return
             end
             local now = os.clock()
-            if (now - radarLastUpdate) < 0.033 then
+            if (now - lastDoorTick) < 0.12 then
                 return
             end
-            radarLastUpdate = now
+            lastDoorTick = now
 
-            if (now - radarUiLastCheck) >= 0.1 then
-                radarUiLastCheck = now
-                radarMinimapContent = getMinimapContent()
-                radarFullMapContent = getFullMapContent()
+            local localChar = resolveLocalCharacter()
+            if not (localChar and localChar.Parent) then
+                return
             end
-            local miniContent = radarMinimapContent
-            local fullContent = radarFullMapContent
-            if not miniContent and not fullContent then
-                hideDotPool(minimapDots)
-                hideDotPool(fullMapDots)
+            if
+                localChar:GetAttribute("Eliminated") == true
+                or localChar:GetAttribute("Knocked") == true
+                or localChar:GetAttribute("InVehicle") == true
+                or localChar:GetAttribute("Deploy") ~= nil
+            then
+                return
+            end
+            local hum = localChar:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health <= 0 then
                 return
             end
 
-            local localCharacter = resolveLocalCharacter()
-            table.clear(radarTargets)
-
-            for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter)) do
-                local isBot = (enemyModel:GetAttribute("IsBot") == true)
-                    and (Players:GetPlayerFromCharacter(enemyModel) == nil)
-                if radarIncludeBots or not isBot then
-                    local root = enemyModel:FindFirstChild("HumanoidRootPart")
-                        or enemyModel.PrimaryPart
-                        or enemyModel:FindFirstChild("Torso")
-                        or enemyModel:FindFirstChild("Head")
-                    if root and root:IsA("BasePart") then
-                        local pos = root.Position
-                        local u, v = worldToMapUV(pos.X, pos.Z)
-                        if u == u and v == v and u >= -0.25 and u <= 1.25 and v >= -0.25 and v <= 1.25 then
-                            table.insert(radarTargets, {
-                                u = u,
-                                v = v,
-                                isBot = isBot,
-                                knocked = enemyModel:GetAttribute("Knocked") == true,
-                            })
-                        end
-                    end
-                end
+            local doorSvc = resolveDoorService()
+            if not doorSvc then
+                return
             end
-
-            if miniContent then
-                minimapLayer = ensureRadarLayer(miniContent, minimapLayer, minimapDots)
-                renderDotsOnLayer(minimapLayer, minimapDots, radarTargets, 9)
-            else
-                hideDotPool(minimapDots)
+            local okT, doorModel = pcall(doorSvc.getTarget)
+            if not (okT and typeof(doorModel) == "Instance" and doorModel.Parent) then
+                return
             end
-
-            if fullContent then
-                fullMapLayer = ensureRadarLayer(fullContent, fullMapLayer, fullMapDots)
-                renderDotsOnLayer(fullMapLayer, fullMapDots, radarTargets, 11)
-            else
-                hideDotPool(fullMapDots)
+            if doorModel:GetAttribute("Open") == true then
+                return
             end
+            local lastAt = doorCooldowns[doorModel]
+            if lastAt and (now - lastAt) < 1.5 then
+                return
+            end
+            doorCooldowns[doorModel] = now
+            pcall(doorSvc.toggle, doorModel)
         end
 
-        local function stopRadarLoop()
-            if radarConn then
-                radarConn:Disconnect()
-                radarConn = nil
-            end
-            clearRadarLayers()
-        end
-
-        local function startRadarLoop()
-            stopRadarLoop()
-            radarLastUpdate = 0
-            radarUiLastCheck = 0
-            radarConn = RunService.Heartbeat:Connect(function()
-                pcall(updateRadar)
-            end)
-            pcall(updateRadar)
-        end
-
-        MainTab:CreateSection("Radar")
+        MainTab:CreateSection("Combat Utilities")
 
         MainTab:CreateToggle({
-            Name = "Minimap & Map Radar",
-            Flag = "dropzone_radar_enabled",
+            Name = "Auto Open Doors",
+            Content = "Automatically opens closed doors when walking up to them (never auto-closes)",
+            Flag = "dropzone_auto_open_doors",
             CurrentValue = false,
             Callback = function(enabled)
-                radarEnabled = enabled == true
-                if radarEnabled then
-                    startRadarLoop()
-                    mountNotify({
-                        Title = "Radar",
-                        Content = "Enemy positions shown on Minimap & Full Map (Red = Player, Purple = Bot)",
-                    })
+                autoDoorsEnabled = enabled == true
+                if autoDoorsEnabled then
+                    if not autoDoorsConn then
+                        autoDoorsConn = RunService.Heartbeat:Connect(function()
+                            pcall(stepAutoDoors)
+                        end)
+                    end
                 else
-                    stopRadarLoop()
-                    mountNotify({
-                        Title = "Radar",
-                        Content = "Radar disabled",
-                    })
+                    if autoDoorsConn then
+                        autoDoorsConn:Disconnect()
+                        autoDoorsConn = nil
+                    end
                 end
             end,
         })
 
-        MainTab:CreateToggle({
-            Name = "Radar Include Bots",
-            Flag = "dropzone_radar_include_bots",
-            CurrentValue = false,
-            Callback = function(enabled)
-                radarIncludeBots = enabled == true
-                if radarEnabled then
-                    radarLastUpdate = 0
-                    pcall(updateRadar)
+        MainTab:CreateButton({
+            Name = "Quick Smart Heal / Boost",
+            Content = "Uses the best Med Kit, First Aid, Bandage, or Boost for your current HP & Boost (or cancels active heal)",
+            Keybind = "H",
+            KeybindFlag = "dropzone_quick_heal_hotkey",
+            IgnoreGameProcessed = true,
+            Callback = function()
+                local healSvc = resolveHealService()
+                if not healSvc then
+                    mountNotify({
+                        Title = "Quick Heal",
+                        Content = "HealClientService unavailable here",
+                    })
+                    return
+                end
+                local ok, usedItem = pcall(healSvc.useQuick)
+                if ok and type(usedItem) == "string" and usedItem ~= "" then
+                    mountNotify({
+                        Title = "Quick Heal",
+                        Content = "Using " .. usedItem,
+                        Duration = 2,
+                    })
                 end
             end,
         })
     end
-    setupRadarSection()
+    setupCombatUtilitiesSection()
 end
-createMainTab()
+createCombatTab()
 
--- */  ESP Tab  /* --
-local function createEspTab()
-    local EspTab = Window:CreateTab("ESP", "eye")
+-- */  ESP & Radar Tab  /* --
+local function createEspAndRadarTab()
+    local EspTab = Window:CreateTab("ESP & Radar", "eye")
 
     if type(localPlayerTabHandle) == "table" and type(localPlayerTabHandle.mountEspSection) == "function" then
         localPlayerTabHandle.mountEspSection(EspTab, "Player & Bot ESP")
     end
-
-    local cfg = {
-        backpack3 = false,
-        helmet3 = false,
-        vest3 = false,
-        flareGun = false,
-        airDrop = false,
-        showDistance = true,
-        highlightModels = false,
-        maxDistance = 1500,
-    }
-
-    local espMod = nil
-    local espCtrl = nil
-    local loadingEsp = false
 
     local function parseSliderNumber(value)
         local n = tonumber(value)
@@ -2869,661 +2656,1190 @@ local function createEspTab()
         return n
     end
 
-    local function loadDropzoneEspMod()
-        if espMod then
-            return espMod
-        end
-
-        local loadFn = shared.__sempatpanick_load_function_module
-        if type(loadFn) == "function" then
-            local okMod, mod = pcall(loadFn, "games/dropzone_esp")
-            if okMod and type(mod) == "table" and type(mod.create) == "function" then
-                espMod = mod
-                return mod
-            end
-        end
-
-        local okReq, mod = pcall(function()
-            return require("../../functions/games/dropzone_esp")
-        end)
-        if okReq and type(mod) == "table" and type(mod.create) == "function" then
-            espMod = mod
-            return mod
-        end
-
-        local okHttp, source = pcall(function()
-            return game:HttpGet(baseURL .. "/functions/games/dropzone_esp.lua")
-        end)
-        if not okHttp or type(source) ~= "string" or #source < 32 then
-            warn("[Dropzone ESP] HttpGet failed:", tostring(source))
-            return nil
-        end
-
-        source = stripSourceBom(source)
-        local compile = loadstring or load
-        if type(compile) ~= "function" then
-            warn("[Dropzone ESP] loadstring/load unavailable")
-            return nil
-        end
-
-        local chunk, compileErr = compile(source, "functions/games/dropzone_esp")
-        if type(chunk) ~= "function" then
-            warn("[Dropzone ESP] compile failed:", tostring(compileErr))
-            return nil
-        end
-
-        local okRun, loaded = pcall(chunk)
-        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
-            warn("[Dropzone ESP] module execute failed:", tostring(loaded))
-            return nil
-        end
-
-        espMod = loaded
-        return loaded
-    end
-
-    local function ensureEspCtrl()
-        if espCtrl then
-            return espCtrl
-        end
-        if loadingEsp then
-            local waitStart = os.clock()
-            while loadingEsp and (os.clock() - waitStart) < 8 do
-                task.wait(0.05)
-            end
-            return espCtrl
-        end
-
-        loadingEsp = true
-        local mod = loadDropzoneEspMod()
-        if mod then
-            local okNew, ctrl = pcall(mod.create, cfg)
-            if okNew and type(ctrl) == "table" then
-                espCtrl = ctrl
-            else
-                warn("[Dropzone ESP] controller init failed:", tostring(ctrl))
-            end
-        end
-        loadingEsp = false
-        return espCtrl
-    end
-
-    local function syncLootEsp()
-        task.spawn(function()
-            local ctrl = ensureEspCtrl()
-            if ctrl and type(ctrl.sync) == "function" then
-                ctrl.sync()
-            end
-        end)
-    end
-
-    EspTab:CreateSection("Loot & Air Drop ESP")
-
-    EspTab:CreateToggle({
-        Name = "Backpack Lv3 ESP",
-        Content = "Shows Level 3 Backpacks across the map",
-        Flag = "dropzone_esp_backpack3",
-        CurrentValue = cfg.backpack3,
-        Callback = function(enabled)
-            cfg.backpack3 = enabled == true
-            syncLootEsp()
-        end,
-    })
-
-    EspTab:CreateToggle({
-        Name = "Helmet Lv3 ESP",
-        Content = "Shows Level 3 Altyn Helmets across the map",
-        Flag = "dropzone_esp_helmet3",
-        CurrentValue = cfg.helmet3,
-        Callback = function(enabled)
-            cfg.helmet3 = enabled == true
-            syncLootEsp()
-        end,
-    })
-
-    EspTab:CreateToggle({
-        Name = "Vest Lv3 ESP",
-        Content = "Shows Level 3 Military Vests across the map",
-        Flag = "dropzone_esp_vest3",
-        CurrentValue = cfg.vest3,
-        Callback = function(enabled)
-            cfg.vest3 = enabled == true
-            syncLootEsp()
-        end,
-    })
-
-    EspTab:CreateToggle({
-        Name = "Flare Gun ESP",
-        Content = "Shows Flare Guns across the map",
-        Flag = "dropzone_esp_flare_gun",
-        CurrentValue = cfg.flareGun,
-        Callback = function(enabled)
-            cfg.flareGun = enabled == true
-            syncLootEsp()
-        end,
-    })
-
-    EspTab:CreateToggle({
-        Name = "Air Drop ESP",
-        Content = "Shows Supply Drops map-wide (Dropping, Landed, or Empty)",
-        Flag = "dropzone_esp_airdrop",
-        CurrentValue = cfg.airDrop,
-        Callback = function(enabled)
-            cfg.airDrop = enabled == true
-            syncLootEsp()
-        end,
-    })
-
-    EspTab:CreateToggle({
-        Name = "Show Loot Distance",
-        Flag = "dropzone_esp_loot_distance",
-        CurrentValue = cfg.showDistance,
-        Callback = function(enabled)
-            cfg.showDistance = enabled == true
-            if espCtrl and type(espCtrl.refresh) == "function" then
-                espCtrl.refresh()
-            end
-        end,
-    })
-
-    EspTab:CreateToggle({
-        Name = "Highlight Nearby Models",
-        Content = "Adds 3D highlight to up to 8 closest streamed loot / air drop models",
-        Flag = "dropzone_esp_loot_highlight",
-        CurrentValue = cfg.highlightModels,
-        Callback = function(enabled)
-            cfg.highlightModels = enabled == true
-            if espCtrl and type(espCtrl.refresh) == "function" then
-                espCtrl.refresh()
-            end
-        end,
-    })
-
-    EspTab:CreateSlider({
-        Name = "Loot ESP Max Distance",
-        Content = "Set to 4000 for unlimited range (Air Drops are always map-wide)",
-        Flag = "dropzone_esp_loot_max_dist",
-        Range = { 100, 4000 },
-        Increment = 50,
-        Suffix = " st",
-        CurrentValue = cfg.maxDistance,
-        Callback = function(value)
-            local parsed = parseSliderNumber(value)
-            if parsed then
-                cfg.maxDistance = math.clamp(parsed, 100, 4000)
-                if espCtrl and type(espCtrl.refresh) == "function" then
-                    espCtrl.refresh()
-                end
-            end
-        end,
-    })
-
-    -- Pre-initialize remote listeners early so LootSync and SupplyMarker events are captured immediately.
-    task.defer(function()
-        local ctrl = ensureEspCtrl()
-        if ctrl then
-            if type(ctrl.initListeners) == "function" then
-                ctrl.initListeners()
-            end
-            if type(ctrl.sync) == "function" then
-                ctrl.sync()
-            end
-        end
-    end)
-
-    local function setupThreatHudSection()
-        local hudCfg = {
-            includeBots = false,
-            aimWarnEnabled = false,
-            aimWarnRange = 550,
-            aimWarnAngle = 12,
-            aimWarnWallCheck = true,
-            aimWarnWeaponOnly = true,
-            aimWarnSound = true,
-            arrowsEnabled = false,
-            arrowsOffscreenOnly = true,
-            arrowsRadius = 160,
-            arrowsMaxDist = 450,
-            arrowsShowDistance = true,
-            grenadeEnabled = false,
-            grenadeMaxDist = 220,
-            grenadeIncludeSmoke = false,
-            grenadeHighlight = true,
-            infoTagsEnabled = false,
-            infoTagsMaxDist = 800,
-            infoTagsWeapon = true,
-            infoTagsGear = true,
-            infoTagsDistance = true,
+    local function setupWorldEspSection()
+        local cfg = {
+            lootEnabled = false,
+            backpack3 = true,
+            helmet3 = true,
+            vest3 = true,
+            flareGun = true,
+            fieldUplink = true,
+            supplyWeapons = true,
+            scopes = false,
+            suppressors = false,
+            meds = false,
+            airDrop = false,
+            recallTowers = false,
+            reviveChips = true,
+            hideOfflineTowers = true,
+            vehicles = false,
+            vehicleShowStatus = true,
+            vehicleMaxDistance = 1500,
+            showDistance = true,
+            highlightModels = false,
+            maxDistance = 1500,
         }
 
-        local hudMod = nil
-        local hudCtrl = nil
-        local loadingHud = false
+        local espMod = nil
+        local espCtrl = nil
+        local loadingEsp = false
 
-        local function loadThreatHudMod()
-            if hudMod then
-                return hudMod
+        local function loadDropzoneEspMod()
+            if espMod then
+                return espMod
             end
 
             local loadFn = shared.__sempatpanick_load_function_module
             if type(loadFn) == "function" then
-                local okMod, mod = pcall(loadFn, "games/dropzone_threat_hud")
+                local okMod, mod = pcall(loadFn, "games/dropzone_esp")
                 if okMod and type(mod) == "table" and type(mod.create) == "function" then
-                    hudMod = mod
+                    espMod = mod
                     return mod
                 end
             end
 
             local okReq, mod = pcall(function()
-                return require("../../functions/games/dropzone_threat_hud")
+                return require("../../functions/games/dropzone_esp")
             end)
             if okReq and type(mod) == "table" and type(mod.create) == "function" then
-                hudMod = mod
+                espMod = mod
                 return mod
             end
 
             local okHttp, source = pcall(function()
-                return game:HttpGet(baseURL .. "/functions/games/dropzone_threat_hud.lua")
+                return game:HttpGet(baseURL .. "/functions/games/dropzone_esp.lua")
             end)
             if not okHttp or type(source) ~= "string" or #source < 32 then
-                warn("[Dropzone Threat HUD] HttpGet failed:", tostring(source))
+                warn("[Dropzone ESP] HttpGet failed:", tostring(source))
                 return nil
             end
 
             source = stripSourceBom(source)
             local compile = loadstring or load
             if type(compile) ~= "function" then
-                warn("[Dropzone Threat HUD] loadstring/load unavailable")
+                warn("[Dropzone ESP] loadstring/load unavailable")
                 return nil
             end
 
-            local chunk, compileErr = compile(source, "functions/games/dropzone_threat_hud")
+            local chunk, compileErr = compile(source, "functions/games/dropzone_esp")
             if type(chunk) ~= "function" then
-                warn("[Dropzone Threat HUD] compile failed:", tostring(compileErr))
+                warn("[Dropzone ESP] compile failed:", tostring(compileErr))
                 return nil
             end
 
             local okRun, loaded = pcall(chunk)
             if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
-                warn("[Dropzone Threat HUD] module execute failed:", tostring(loaded))
+                warn("[Dropzone ESP] module execute failed:", tostring(loaded))
                 return nil
             end
 
-            hudMod = loaded
+            espMod = loaded
             return loaded
         end
 
-        local function ensureHudCtrl()
-            if hudCtrl then
-                return hudCtrl
+        local function ensureEspCtrl()
+            if espCtrl then
+                return espCtrl
             end
-            if loadingHud then
+            if loadingEsp then
                 local waitStart = os.clock()
-                while loadingHud and (os.clock() - waitStart) < 8 do
+                while loadingEsp and (os.clock() - waitStart) < 8 do
                     task.wait(0.05)
                 end
-                return hudCtrl
+                return espCtrl
             end
 
-            loadingHud = true
-            local mod = loadThreatHudMod()
+            loadingEsp = true
+            local mod = loadDropzoneEspMod()
             if mod then
-                local okNew, ctrl = pcall(mod.create, hudCfg, {
-                    resolveLocalCharacter = resolveLocalCharacter,
-                    resolvePlayerCharacter = resolveDropzonePlayerCharacter,
-                })
+                local okNew, ctrl = pcall(mod.create, cfg)
                 if okNew and type(ctrl) == "table" then
-                    hudCtrl = ctrl
+                    espCtrl = ctrl
                 else
-                    warn("[Dropzone Threat HUD] controller init failed:", tostring(ctrl))
+                    warn("[Dropzone ESP] controller init failed:", tostring(ctrl))
                 end
             end
-            loadingHud = false
-            return hudCtrl
+            loadingEsp = false
+            return espCtrl
         end
 
-        local function syncThreatHud()
+        local function syncWorldEsp()
             task.spawn(function()
-                local ctrl = ensureHudCtrl()
+                local ctrl = ensureEspCtrl()
                 if ctrl and type(ctrl.sync) == "function" then
                     ctrl.sync()
                 end
             end)
         end
 
-        EspTab:CreateSection("Threat & Combat HUD")
-
-        -- 1. Enemy Aiming-at-You Warning
-        local aimWarnToggle
-        local function formatAimWarnSummary()
-            return string.format(
-                "%d st · %d° cone · %s",
-                math.floor(hudCfg.aimWarnRange + 0.5),
-                math.floor(hudCfg.aimWarnAngle + 0.5),
-                hudCfg.aimWarnWallCheck and "LOS" or "Through walls"
-            )
-        end
-        local function refreshAimWarnSummary()
-            if aimWarnToggle and aimWarnToggle.SetSummary then
-                aimWarnToggle:SetSummary(formatAimWarnSummary())
+        local function refreshWorldEsp()
+            if espCtrl and type(espCtrl.refresh) == "function" then
+                espCtrl.refresh()
             end
         end
 
-        aimWarnToggle = EspTab:CreateToggle({
-            Name = "Enemy Aiming-at-You Warning",
-            Summary = formatAimWarnSummary(),
-            Flag = "dropzone_hud_aim_warn",
-            CurrentValue = hudCfg.aimWarnEnabled,
-            Callback = function(enabled)
-                hudCfg.aimWarnEnabled = enabled == true
-                syncThreatHud()
-            end,
-        })
+        EspTab:CreateSection("Loot, Recall & World ESP")
 
-        local aimWarnPanel = aimWarnToggle and aimWarnToggle.CreateConfigPanel and aimWarnToggle:CreateConfigPanel({
-            Title = "Aim Warning Settings",
-            Tooltip = "Configure Aim Warning",
-        }) or EspTab
-
-        aimWarnPanel:CreateSlider({
-            Name = "Max Warning Range",
-            Flag = "dropzone_hud_aim_warn_range",
-            Range = { 100, 1500 },
-            Increment = 25,
-            Suffix = " st",
-            CurrentValue = hudCfg.aimWarnRange,
-            Callback = function(value)
-                local parsed = parseSliderNumber(value)
-                if parsed then
-                    hudCfg.aimWarnRange = math.clamp(parsed, 100, 1500)
-                    refreshAimWarnSummary()
-                end
-            end,
-        })
-
-        aimWarnPanel:CreateSlider({
-            Name = "Aim Cone Angle",
-            Flag = "dropzone_hud_aim_warn_angle",
-            Range = { 4, 30 },
-            Increment = 1,
-            Suffix = "°",
-            CurrentValue = hudCfg.aimWarnAngle,
-            Callback = function(value)
-                local parsed = parseSliderNumber(value)
-                if parsed then
-                    hudCfg.aimWarnAngle = math.clamp(parsed, 4, 30)
-                    refreshAimWarnSummary()
-                end
-            end,
-        })
-
-        aimWarnPanel:CreateToggle({
-            Name = "Require Line of Sight",
-            Flag = "dropzone_hud_aim_warn_los",
-            CurrentValue = hudCfg.aimWarnWallCheck,
-            Callback = function(enabled)
-                hudCfg.aimWarnWallCheck = enabled == true
-                refreshAimWarnSummary()
-            end,
-        })
-
-        aimWarnPanel:CreateToggle({
-            Name = "Only When Holding Weapon",
-            Flag = "dropzone_hud_aim_warn_weapon_only",
-            CurrentValue = hudCfg.aimWarnWeaponOnly,
-            Callback = function(enabled)
-                hudCfg.aimWarnWeaponOnly = enabled == true
-            end,
-        })
-
-        aimWarnPanel:CreateToggle({
-            Name = "Play Alert Ping Sound",
-            Flag = "dropzone_hud_aim_warn_sound",
-            CurrentValue = hudCfg.aimWarnSound,
-            Callback = function(enabled)
-                hudCfg.aimWarnSound = enabled == true
-            end,
-        })
-
-        -- 2. Off-Screen Threat Arrows
-        local arrowsToggle
-        local function formatArrowsSummary()
-            return string.format(
-                "%s · %dpx ring · %d st",
-                hudCfg.arrowsOffscreenOnly and "Off-screen" or "360° all",
-                math.floor(hudCfg.arrowsRadius + 0.5),
-                math.floor(hudCfg.arrowsMaxDist + 0.5)
-            )
+        -- 1. Rare Loot ESP (Master toggle + slide-in filter panel)
+        local lootToggle
+        local function formatLootSummary()
+            local tags = {}
+            if cfg.backpack3 or cfg.helmet3 or cfg.vest3 then
+                table.insert(tags, "Lv3 Gear")
+            end
+            if cfg.supplyWeapons then
+                table.insert(tags, "Supply Guns")
+            end
+            if cfg.flareGun then
+                table.insert(tags, "Flare")
+            end
+            if cfg.fieldUplink then
+                table.insert(tags, "Uplink")
+            end
+            if cfg.scopes then
+                table.insert(tags, "Scopes")
+            end
+            if cfg.suppressors then
+                table.insert(tags, "Suppressors")
+            end
+            if cfg.meds then
+                table.insert(tags, "Meds")
+            end
+            local distStr = cfg.maxDistance >= 4000 and "Map-wide" or (tostring(math.floor(cfg.maxDistance + 0.5)) .. " st")
+            if #tags == 0 then
+                return "No filters selected · " .. distStr
+            end
+            if #tags > 3 then
+                return string.format("%s, %s +%d · %s", tags[1], tags[2], #tags - 2, distStr)
+            end
+            return table.concat(tags, " · ") .. " · " .. distStr
         end
-        local function refreshArrowsSummary()
-            if arrowsToggle and arrowsToggle.SetSummary then
-                arrowsToggle:SetSummary(formatArrowsSummary())
+        local function refreshLootSummary()
+            if lootToggle and lootToggle.SetSummary then
+                lootToggle:SetSummary(formatLootSummary())
             end
         end
 
-        arrowsToggle = EspTab:CreateToggle({
-            Name = "Off-Screen Threat Arrows",
-            Summary = formatArrowsSummary(),
-            Flag = "dropzone_hud_threat_arrows",
-            CurrentValue = hudCfg.arrowsEnabled,
+        lootToggle = EspTab:CreateToggle({
+            Name = "Rare Loot ESP",
+            Summary = formatLootSummary(),
+            Flag = "dropzone_esp_loot_enabled",
+            CurrentValue = cfg.lootEnabled,
             Callback = function(enabled)
-                hudCfg.arrowsEnabled = enabled == true
-                syncThreatHud()
+                cfg.lootEnabled = enabled == true
+                syncWorldEsp()
             end,
         })
 
-        local arrowsPanel = arrowsToggle and arrowsToggle.CreateConfigPanel and arrowsToggle:CreateConfigPanel({
-            Title = "Threat Arrows Settings",
-            Tooltip = "Configure Threat Arrows",
-        }) or EspTab
+        local lootPanel = lootToggle and lootToggle.CreateConfigPanel and lootToggle:CreateConfigPanel({
+            Title = "Rare Loot ESP Filters",
+            Tooltip = "Configure Loot Filters",
+        }) or nil
 
-        arrowsPanel:CreateToggle({
-            Name = "Off-Screen Enemies Only",
-            Flag = "dropzone_hud_arrows_offscreen_only",
-            CurrentValue = hudCfg.arrowsOffscreenOnly,
+        local gearGroup = lootPanel and lootPanel:CreateGroup("Gear & Supply Weapons") or EspTab
+        local tacticalGroup = lootPanel and lootPanel:CreateGroup("Tactical, Optics & Meds") or EspTab
+        local displayGroup = lootPanel and lootPanel:CreateGroup("Display") or EspTab
+
+        gearGroup:CreateToggle({
+            Name = "Backpack Lv3",
+            Flag = "dropzone_esp_backpack3",
+            CurrentValue = cfg.backpack3,
             Callback = function(enabled)
-                hudCfg.arrowsOffscreenOnly = enabled == true
-                refreshArrowsSummary()
+                cfg.backpack3 = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
             end,
         })
 
-        arrowsPanel:CreateSlider({
-            Name = "Ring Radius",
-            Flag = "dropzone_hud_arrows_radius",
-            Range = { 80, 320 },
-            Increment = 10,
-            Suffix = "px",
-            CurrentValue = hudCfg.arrowsRadius,
-            Callback = function(value)
-                local parsed = parseSliderNumber(value)
-                if parsed then
-                    hudCfg.arrowsRadius = math.clamp(parsed, 80, 320)
-                    refreshArrowsSummary()
-                end
-            end,
-        })
-
-        arrowsPanel:CreateSlider({
-            Name = "Max Arrow Distance",
-            Flag = "dropzone_hud_arrows_max_dist",
-            Range = { 100, 1500 },
-            Increment = 25,
-            Suffix = " st",
-            CurrentValue = hudCfg.arrowsMaxDist,
-            Callback = function(value)
-                local parsed = parseSliderNumber(value)
-                if parsed then
-                    hudCfg.arrowsMaxDist = math.clamp(parsed, 100, 1500)
-                    refreshArrowsSummary()
-                end
-            end,
-        })
-
-        arrowsPanel:CreateToggle({
-            Name = "Show Distance on Arrows",
-            Flag = "dropzone_hud_arrows_show_dist",
-            CurrentValue = hudCfg.arrowsShowDistance,
+        gearGroup:CreateToggle({
+            Name = "Helmet Lv3 (Altyn)",
+            Flag = "dropzone_esp_helmet3",
+            CurrentValue = cfg.helmet3,
             Callback = function(enabled)
-                hudCfg.arrowsShowDistance = enabled == true
+                cfg.helmet3 = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
             end,
         })
 
-        -- 3. Live Grenade / Throwable Warning
-        local grenadeToggle
-        local function formatGrenadeSummary()
-            return string.format(
-                "%d st · %s",
-                math.floor(hudCfg.grenadeMaxDist + 0.5),
-                hudCfg.grenadeIncludeSmoke and "All throwables" or "Frag/Molotov/Stun"
-            )
-        end
-        local function refreshGrenadeSummary()
-            if grenadeToggle and grenadeToggle.SetSummary then
-                grenadeToggle:SetSummary(formatGrenadeSummary())
-            end
-        end
-
-        grenadeToggle = EspTab:CreateToggle({
-            Name = "Live Grenade & Throwable Warning",
-            Summary = formatGrenadeSummary(),
-            Flag = "dropzone_hud_grenade_warn",
-            CurrentValue = hudCfg.grenadeEnabled,
+        gearGroup:CreateToggle({
+            Name = "Vest Lv3 (Military)",
+            Flag = "dropzone_esp_vest3",
+            CurrentValue = cfg.vest3,
             Callback = function(enabled)
-                hudCfg.grenadeEnabled = enabled == true
-                syncThreatHud()
+                cfg.vest3 = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
             end,
         })
 
-        local grenadePanel = grenadeToggle and grenadeToggle.CreateConfigPanel and grenadeToggle:CreateConfigPanel({
-            Title = "Grenade Warning Settings",
-            Tooltip = "Configure Grenade Warning",
-        }) or EspTab
-
-        grenadePanel:CreateSlider({
-            Name = "Max Detection Range",
-            Flag = "dropzone_hud_grenade_max_dist",
-            Range = { 60, 600 },
-            Increment = 20,
-            Suffix = " st",
-            CurrentValue = hudCfg.grenadeMaxDist,
-            Callback = function(value)
-                local parsed = parseSliderNumber(value)
-                if parsed then
-                    hudCfg.grenadeMaxDist = math.clamp(parsed, 60, 600)
-                    refreshGrenadeSummary()
-                end
-            end,
-        })
-
-        grenadePanel:CreateToggle({
-            Name = "Include Smoke Grenades",
-            Flag = "dropzone_hud_grenade_smoke",
-            CurrentValue = hudCfg.grenadeIncludeSmoke,
+        gearGroup:CreateToggle({
+            Name = "Supply Weapons & Ghillie",
+            Content = "AWM, Mk14 EBR, Groza, AUG A3, and Ghillie Suit",
+            Flag = "dropzone_esp_supply_weapons",
+            CurrentValue = cfg.supplyWeapons,
             Callback = function(enabled)
-                hudCfg.grenadeIncludeSmoke = enabled == true
-                refreshGrenadeSummary()
+                cfg.supplyWeapons = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
             end,
         })
 
-        grenadePanel:CreateToggle({
-            Name = "3D Highlight Throwables",
-            Flag = "dropzone_hud_grenade_highlight",
-            CurrentValue = hudCfg.grenadeHighlight,
+        tacticalGroup:CreateToggle({
+            Name = "Flare Gun",
+            Flag = "dropzone_esp_flare_gun",
+            CurrentValue = cfg.flareGun,
             Callback = function(enabled)
-                hudCfg.grenadeHighlight = enabled == true
+                cfg.flareGun = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
             end,
         })
 
-        -- 4. Enemy Info Tags (HP, Knocked, Armor/Helmet, Weapon)
-        local infoTagsToggle
-        local function formatInfoTagsSummary()
-            return string.format(
-                "HP · %s · %d st",
-                (hudCfg.infoTagsWeapon and hudCfg.infoTagsGear) and "Weapon + Gear"
-                    or (hudCfg.infoTagsWeapon and "Weapon" or (hudCfg.infoTagsGear and "Gear" or "Minimal")),
-                math.floor(hudCfg.infoTagsMaxDist + 0.5)
-            )
-        end
-        local function refreshInfoTagsSummary()
-            if infoTagsToggle and infoTagsToggle.SetSummary then
-                infoTagsToggle:SetSummary(formatInfoTagsSummary())
-            end
-        end
-
-        infoTagsToggle = EspTab:CreateToggle({
-            Name = "Enemy Info Tags (HP / Gear / Weapon)",
-            Summary = formatInfoTagsSummary(),
-            Flag = "dropzone_hud_info_tags",
-            CurrentValue = hudCfg.infoTagsEnabled,
+        tacticalGroup:CreateToggle({
+            Name = "Field Uplink (Portable Recall)",
+            Content = "Highlights rare portable teammate recall uplinks map-wide",
+            Flag = "dropzone_esp_field_uplink",
+            CurrentValue = cfg.fieldUplink,
             Callback = function(enabled)
-                hudCfg.infoTagsEnabled = enabled == true
-                syncThreatHud()
+                cfg.fieldUplink = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
             end,
         })
 
-        local infoPanel = infoTagsToggle and infoTagsToggle.CreateConfigPanel and infoTagsToggle:CreateConfigPanel({
-            Title = "Enemy Info Tag Settings",
-            Tooltip = "Configure Enemy Info Tags",
-        }) or EspTab
+        tacticalGroup:CreateToggle({
+            Name = "High-Tier Scopes (4x / 6x / 8x)",
+            Flag = "dropzone_esp_scopes",
+            CurrentValue = cfg.scopes,
+            Callback = function(enabled)
+                cfg.scopes = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
+            end,
+        })
 
-        infoPanel:CreateSlider({
-            Name = "Max Tag Distance",
-            Flag = "dropzone_hud_info_max_dist",
-            Range = { 100, 2000 },
+        tacticalGroup:CreateToggle({
+            Name = "Suppressors (SR / AR / SMG)",
+            Flag = "dropzone_esp_suppressors",
+            CurrentValue = cfg.suppressors,
+            Callback = function(enabled)
+                cfg.suppressors = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
+            end,
+        })
+
+        tacticalGroup:CreateToggle({
+            Name = "Top Meds (Med Kit & Adrenaline)",
+            Flag = "dropzone_esp_meds",
+            CurrentValue = cfg.meds,
+            Callback = function(enabled)
+                cfg.meds = enabled == true
+                refreshLootSummary()
+                syncWorldEsp()
+            end,
+        })
+
+        displayGroup:CreateToggle({
+            Name = "Show Distance",
+            Flag = "dropzone_esp_loot_distance",
+            CurrentValue = cfg.showDistance,
+            Callback = function(enabled)
+                cfg.showDistance = enabled == true
+                refreshWorldEsp()
+            end,
+        })
+
+        displayGroup:CreateToggle({
+            Name = "Highlight Nearby Models",
+            Content = "Adds 3D highlight to up to 8 closest streamed loot / drop / tower / vehicle models",
+            Flag = "dropzone_esp_loot_highlight",
+            CurrentValue = cfg.highlightModels,
+            Callback = function(enabled)
+                cfg.highlightModels = enabled == true
+                refreshWorldEsp()
+            end,
+        })
+
+        displayGroup:CreateSlider({
+            Name = "Loot ESP Max Distance",
+            Content = "Set to 4000 for unlimited range (Air Drops & Uplink Towers are always map-wide)",
+            Flag = "dropzone_esp_loot_max_dist",
+            Range = { 100, 4000 },
             Increment = 50,
             Suffix = " st",
-            CurrentValue = hudCfg.infoTagsMaxDist,
+            CurrentValue = cfg.maxDistance,
             Callback = function(value)
                 local parsed = parseSliderNumber(value)
                 if parsed then
-                    hudCfg.infoTagsMaxDist = math.clamp(parsed, 100, 2000)
-                    refreshInfoTagsSummary()
+                    cfg.maxDistance = math.clamp(parsed, 100, 4000)
+                    refreshLootSummary()
+                    refreshWorldEsp()
                 end
             end,
         })
 
-        infoPanel:CreateToggle({
-            Name = "Show Equipped Weapon",
-            Flag = "dropzone_hud_info_weapon",
-            CurrentValue = hudCfg.infoTagsWeapon,
-            Callback = function(enabled)
-                hudCfg.infoTagsWeapon = enabled == true
-                refreshInfoTagsSummary()
-            end,
-        })
-
-        infoPanel:CreateToggle({
-            Name = "Show Helmet & Vest Tier",
-            Flag = "dropzone_hud_info_gear",
-            CurrentValue = hudCfg.infoTagsGear,
-            Callback = function(enabled)
-                hudCfg.infoTagsGear = enabled == true
-                refreshInfoTagsSummary()
-            end,
-        })
-
-        infoPanel:CreateToggle({
-            Name = "Show Distance",
-            Flag = "dropzone_hud_info_distance",
-            CurrentValue = hudCfg.infoTagsDistance,
-            Callback = function(enabled)
-                hudCfg.infoTagsDistance = enabled == true
-            end,
-        })
-
+        -- 2. Air Drop ESP
         EspTab:CreateToggle({
-            Name = "Threat HUD Include Bots",
-            Content = "Applies to Aim Warning, Threat Arrows, and Enemy Info Tags",
-            Flag = "dropzone_hud_include_bots",
-            CurrentValue = hudCfg.includeBots,
+            Name = "Air Drop ESP",
+            Content = "Shows Supply Drops map-wide (Dropping, Landed, or Empty)",
+            Flag = "dropzone_esp_airdrop",
+            CurrentValue = cfg.airDrop,
             Callback = function(enabled)
-                hudCfg.includeBots = enabled == true
+                cfg.airDrop = enabled == true
+                syncWorldEsp()
+            end,
+        })
+
+        -- 3. Uplink Tower & Recall ESP
+        local towerToggle
+        local function formatTowerSummary()
+            local chipsStr = cfg.reviveChips and "Towers + Revive Chips" or "Towers only"
+            local offStr = cfg.hideOfflineTowers and "Active only" or "Include offline"
+            return chipsStr .. " · " .. offStr
+        end
+        local function refreshTowerSummary()
+            if towerToggle and towerToggle.SetSummary then
+                towerToggle:SetSummary(formatTowerSummary())
+            end
+        end
+
+        towerToggle = EspTab:CreateToggle({
+            Name = "Uplink Tower & Recall ESP",
+            Summary = formatTowerSummary(),
+            Content = "Shows Recall Uplink Towers map-wide with live Online / IN USE / Cooldown status",
+            Flag = "dropzone_esp_recall_towers",
+            CurrentValue = cfg.recallTowers,
+            Callback = function(enabled)
+                cfg.recallTowers = enabled == true
+                syncWorldEsp()
+            end,
+        })
+
+        local towerPanel = towerToggle and towerToggle.CreateConfigPanel and towerToggle:CreateConfigPanel({
+            Title = "Recall ESP Settings",
+            Tooltip = "Configure Recall ESP",
+        }) or EspTab
+
+        towerPanel:CreateToggle({
+            Name = "Show Teammate Revive Chips",
+            Flag = "dropzone_esp_revive_chips",
+            CurrentValue = cfg.reviveChips,
+            Callback = function(enabled)
+                cfg.reviveChips = enabled == true
+                refreshTowerSummary()
+                syncWorldEsp()
+            end,
+        })
+
+        towerPanel:CreateToggle({
+            Name = "Hide Offline Towers",
+            Flag = "dropzone_esp_hide_offline_towers",
+            CurrentValue = cfg.hideOfflineTowers,
+            Callback = function(enabled)
+                cfg.hideOfflineTowers = enabled == true
+                refreshTowerSummary()
+                refreshWorldEsp()
+            end,
+        })
+
+        -- 4. Vehicle ESP
+        local vehToggle
+        local function formatVehSummary()
+            local distStr = cfg.vehicleMaxDistance >= 4000 and "Map-wide" or (tostring(math.floor(cfg.vehicleMaxDistance + 0.5)) .. " st")
+            return (cfg.vehicleShowStatus and "Fuel + Occupied · " or "Name only · ") .. distStr
+        end
+        local function refreshVehSummary()
+            if vehToggle and vehToggle.SetSummary then
+                vehToggle:SetSummary(formatVehSummary())
+            end
+        end
+
+        vehToggle = EspTab:CreateToggle({
+            Name = "Vehicle ESP",
+            Summary = formatVehSummary(),
+            Content = "Highlights UAZ, Dacia, Buggy, Motorcycle & Boats with Fuel and Occupied warnings",
+            Flag = "dropzone_esp_vehicles",
+            CurrentValue = cfg.vehicles,
+            Callback = function(enabled)
+                cfg.vehicles = enabled == true
+                syncWorldEsp()
+            end,
+        })
+
+        local vehPanel = vehToggle and vehToggle.CreateConfigPanel and vehToggle:CreateConfigPanel({
+            Title = "Vehicle ESP Settings",
+            Tooltip = "Configure Vehicle ESP",
+        }) or EspTab
+
+        vehPanel:CreateToggle({
+            Name = "Show Fuel & Occupied Status",
+            Flag = "dropzone_esp_vehicle_status",
+            CurrentValue = cfg.vehicleShowStatus,
+            Callback = function(enabled)
+                cfg.vehicleShowStatus = enabled == true
+                refreshVehSummary()
+                refreshWorldEsp()
+            end,
+        })
+
+        vehPanel:CreateSlider({
+            Name = "Vehicle Max Distance",
+            Content = "Set to 4000 for unlimited range",
+            Flag = "dropzone_esp_vehicle_max_dist",
+            Range = { 100, 4000 },
+            Increment = 50,
+            Suffix = " st",
+            CurrentValue = cfg.vehicleMaxDistance,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    cfg.vehicleMaxDistance = math.clamp(parsed, 100, 4000)
+                    refreshVehSummary()
+                    refreshWorldEsp()
+                end
+            end,
+        })
+
+        task.defer(function()
+            local ctrl = ensureEspCtrl()
+            if ctrl then
+                if type(ctrl.initListeners) == "function" then
+                    ctrl.initListeners()
+                end
+                if type(ctrl.sync) == "function" then
+                    ctrl.sync()
+                end
+            end
+        end)
+    end
+    setupWorldEspSection()
+
+    local function setupMapRadarSection()
+        local rCfg = {
+            enabled = false,
+            includeBots = false,
+            highlightCrowns = true,
+            showAirDrops = false,
+            showTowers = false,
+            showVehicles = false,
+        }
+
+        local radarMod = nil
+        local radarCtrl = nil
+        local loadingRadar = false
+
+        local function loadRadarMod()
+            if radarMod then
+                return radarMod
+            end
+
+            local loadFn = shared.__sempatpanick_load_function_module
+            if type(loadFn) == "function" then
+                local okMod, mod = pcall(loadFn, "games/dropzone_radar")
+                if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                    radarMod = mod
+                    return mod
+                end
+            end
+
+            local okReq, mod = pcall(function()
+                return require("../../functions/games/dropzone_radar")
+            end)
+            if okReq and type(mod) == "table" and type(mod.create) == "function" then
+                radarMod = mod
+                return mod
+            end
+
+            local okHttp, source = pcall(function()
+                return game:HttpGet(baseURL .. "/functions/games/dropzone_radar.lua")
+            end)
+            if not okHttp or type(source) ~= "string" or #source < 32 then
+                warn("[Dropzone Radar] HttpGet failed:", tostring(source))
+                return nil
+            end
+
+            source = stripSourceBom(source)
+            local compile = loadstring or load
+            if type(compile) ~= "function" then
+                warn("[Dropzone Radar] loadstring/load unavailable")
+                return nil
+            end
+
+            local chunk, compileErr = compile(source, "functions/games/dropzone_radar")
+            if type(chunk) ~= "function" then
+                warn("[Dropzone Radar] compile failed:", tostring(compileErr))
+                return nil
+            end
+
+            local okRun, loaded = pcall(chunk)
+            if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+                warn("[Dropzone Radar] module execute failed:", tostring(loaded))
+                return nil
+            end
+
+            radarMod = loaded
+            return loaded
+        end
+
+        local function ensureRadarCtrl()
+            if radarCtrl then
+                return radarCtrl
+            end
+            if loadingRadar then
+                local waitStart = os.clock()
+                while loadingRadar and (os.clock() - waitStart) < 8 do
+                    task.wait(0.05)
+                end
+                return radarCtrl
+            end
+
+            loadingRadar = true
+            local mod = loadRadarMod()
+            if mod then
+                local okNew, ctrl = pcall(mod.create, rCfg, {
+                    resolveLocalCharacter = resolveLocalCharacter,
+                    resolvePlayerCharacter = resolveDropzonePlayerCharacter,
+                })
+                if okNew and type(ctrl) == "table" then
+                    radarCtrl = ctrl
+                else
+                    warn("[Dropzone Radar] controller init failed:", tostring(ctrl))
+                end
+            end
+            loadingRadar = false
+            return radarCtrl
+        end
+
+        local function syncRadar()
+            task.spawn(function()
+                local ctrl = ensureRadarCtrl()
+                if ctrl and type(ctrl.sync) == "function" then
+                    ctrl.sync()
+                end
+            end)
+        end
+
+        local function refreshRadar()
+            if radarCtrl and type(radarCtrl.refresh) == "function" then
+                radarCtrl.refresh()
+            end
+        end
+
+        EspTab:CreateSection("Minimap & Full Map Radar")
+
+        local radarToggle
+        local function formatRadarSummary()
+            local layers = { "Enemies" }
+            if rCfg.includeBots then
+                table.insert(layers, "Bots")
+            end
+            if rCfg.showAirDrops then
+                table.insert(layers, "Drops")
+            end
+            if rCfg.showTowers then
+                table.insert(layers, "Towers")
+            end
+            if rCfg.showVehicles then
+                table.insert(layers, "Vehicles")
+            end
+            return table.concat(layers, " · ")
+        end
+        local function refreshRadarSummary()
+            if radarToggle and radarToggle.SetSummary then
+                radarToggle:SetSummary(formatRadarSummary())
+            end
+        end
+
+        radarToggle = EspTab:CreateToggle({
+            Name = "Minimap & Map Radar",
+            Summary = formatRadarSummary(),
+            Flag = "dropzone_radar_enabled",
+            CurrentValue = rCfg.enabled,
+            Callback = function(enabled)
+                rCfg.enabled = enabled == true
+                syncRadar()
+                mountNotify({
+                    Title = "Map Radar",
+                    Content = rCfg.enabled
+                        and "Enabled on Minimap & Full Map (Red = Player, Purple = Bot, Crown rings highlighted)"
+                        or "Radar disabled",
+                })
+            end,
+        })
+
+        local radarPanel = radarToggle and radarToggle.CreateConfigPanel and radarToggle:CreateConfigPanel({
+            Title = "Map Radar Layers",
+            Tooltip = "Configure Radar Layers",
+        }) or EspTab
+
+        radarPanel:CreateToggle({
+            Name = "Include Bots",
+            Flag = "dropzone_radar_include_bots",
+            CurrentValue = rCfg.includeBots,
+            Callback = function(enabled)
+                rCfg.includeBots = enabled == true
+                refreshRadarSummary()
+                refreshRadar()
+            end,
+        })
+
+        radarPanel:CreateToggle({
+            Name = "Highlight Crowned Bounty Enemies",
+            Content = "Adds Crown tier border ring and slightly larger dot for win-streak players",
+            Flag = "dropzone_radar_highlight_crowns",
+            CurrentValue = rCfg.highlightCrowns,
+            Callback = function(enabled)
+                rCfg.highlightCrowns = enabled == true
+                refreshRadar()
+            end,
+        })
+
+        radarPanel:CreateToggle({
+            Name = "Show Air Drops",
+            Flag = "dropzone_radar_airdrops",
+            CurrentValue = rCfg.showAirDrops,
+            Callback = function(enabled)
+                rCfg.showAirDrops = enabled == true
+                refreshRadarSummary()
+                refreshRadar()
+            end,
+        })
+
+        radarPanel:CreateToggle({
+            Name = "Show Uplink Towers",
+            Content = "Blue = Online, Red = In Use, Amber = Cooldown",
+            Flag = "dropzone_radar_towers",
+            CurrentValue = rCfg.showTowers,
+            Callback = function(enabled)
+                rCfg.showTowers = enabled == true
+                refreshRadarSummary()
+                refreshRadar()
+            end,
+        })
+
+        radarPanel:CreateToggle({
+            Name = "Show Vehicles",
+            Content = "Cyan = Free, Orange = Occupied",
+            Flag = "dropzone_radar_vehicles",
+            CurrentValue = rCfg.showVehicles,
+            Callback = function(enabled)
+                rCfg.showVehicles = enabled == true
+                refreshRadarSummary()
+                refreshRadar()
             end,
         })
     end
-    setupThreatHudSection()
+    setupMapRadarSection()
 end
-createEspTab()
+createEspAndRadarTab()
+
+-- */  Threat HUD Tab  /* --
+local function createThreatHudTab()
+    local HudTab = Window:CreateTab("Threat HUD", "shield-alert")
+
+    local function parseSliderNumber(value)
+        local n = tonumber(value)
+        if not n and type(value) == "table" then
+            n = tonumber(value[1])
+        end
+        return n
+    end
+
+    local hudCfg = {
+        includeBots = false,
+        aimWarnEnabled = false,
+        aimWarnRange = 550,
+        aimWarnAngle = 12,
+        aimWarnWallCheck = true,
+        aimWarnWeaponOnly = true,
+        aimWarnSound = true,
+        arrowsEnabled = false,
+        arrowsOffscreenOnly = true,
+        arrowsRadius = 160,
+        arrowsMaxDist = 450,
+        arrowsShowDistance = true,
+        grenadeEnabled = false,
+        grenadeMaxDist = 220,
+        grenadeIncludeSmoke = false,
+        grenadeHighlight = true,
+        infoTagsEnabled = false,
+        infoTagsMaxDist = 800,
+        infoTagsWeapon = true,
+        infoTagsGear = true,
+        infoTagsCrown = true,
+        infoTagsDistance = true,
+        zoneHudEnabled = false,
+        recallAlertEnabled = false,
+    }
+
+    local hudMod = nil
+    local hudCtrl = nil
+    local loadingHud = false
+
+    local function loadThreatHudMod()
+        if hudMod then
+            return hudMod
+        end
+
+        local loadFn = shared.__sempatpanick_load_function_module
+        if type(loadFn) == "function" then
+            local okMod, mod = pcall(loadFn, "games/dropzone_threat_hud")
+            if okMod and type(mod) == "table" and type(mod.create) == "function" then
+                hudMod = mod
+                return mod
+            end
+        end
+
+        local okReq, mod = pcall(function()
+            return require("../../functions/games/dropzone_threat_hud")
+        end)
+        if okReq and type(mod) == "table" and type(mod.create) == "function" then
+            hudMod = mod
+            return mod
+        end
+
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/games/dropzone_threat_hud.lua")
+        end)
+        if not okHttp or type(source) ~= "string" or #source < 32 then
+            warn("[Dropzone Threat HUD] HttpGet failed:", tostring(source))
+            return nil
+        end
+
+        source = stripSourceBom(source)
+        local compile = loadstring or load
+        if type(compile) ~= "function" then
+            warn("[Dropzone Threat HUD] loadstring/load unavailable")
+            return nil
+        end
+
+        local chunk, compileErr = compile(source, "functions/games/dropzone_threat_hud")
+        if type(chunk) ~= "function" then
+            warn("[Dropzone Threat HUD] compile failed:", tostring(compileErr))
+            return nil
+        end
+
+        local okRun, loaded = pcall(chunk)
+        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
+            warn("[Dropzone Threat HUD] module execute failed:", tostring(loaded))
+            return nil
+        end
+
+        hudMod = loaded
+        return loaded
+    end
+
+    local function ensureHudCtrl()
+        if hudCtrl then
+            return hudCtrl
+        end
+        if loadingHud then
+            local waitStart = os.clock()
+            while loadingHud and (os.clock() - waitStart) < 8 do
+                task.wait(0.05)
+            end
+            return hudCtrl
+        end
+
+        loadingHud = true
+        local mod = loadThreatHudMod()
+        if mod then
+            local okNew, ctrl = pcall(mod.create, hudCfg, {
+                resolveLocalCharacter = resolveLocalCharacter,
+                resolvePlayerCharacter = resolveDropzonePlayerCharacter,
+            })
+            if okNew and type(ctrl) == "table" then
+                hudCtrl = ctrl
+            else
+                warn("[Dropzone Threat HUD] controller init failed:", tostring(ctrl))
+            end
+        end
+        loadingHud = false
+        return hudCtrl
+    end
+
+    local function syncThreatHud()
+        task.spawn(function()
+            local ctrl = ensureHudCtrl()
+            if ctrl and type(ctrl.sync) == "function" then
+                ctrl.sync()
+            end
+        end)
+    end
+
+    HudTab:CreateSection("Enemy & Projectile Warnings")
+
+    -- 1. Enemy Aiming-at-You Warning
+    local aimWarnToggle
+    local function formatAimWarnSummary()
+        return string.format(
+            "%d st · %d° cone · %s",
+            math.floor(hudCfg.aimWarnRange + 0.5),
+            math.floor(hudCfg.aimWarnAngle + 0.5),
+            hudCfg.aimWarnWallCheck and "LOS" or "Through walls"
+        )
+    end
+    local function refreshAimWarnSummary()
+        if aimWarnToggle and aimWarnToggle.SetSummary then
+            aimWarnToggle:SetSummary(formatAimWarnSummary())
+        end
+    end
+
+    aimWarnToggle = HudTab:CreateToggle({
+        Name = "Enemy Aiming-at-You Warning",
+        Summary = formatAimWarnSummary(),
+        Flag = "dropzone_hud_aim_warn",
+        CurrentValue = hudCfg.aimWarnEnabled,
+        Callback = function(enabled)
+            hudCfg.aimWarnEnabled = enabled == true
+            syncThreatHud()
+        end,
+    })
+
+    local aimWarnPanel = aimWarnToggle and aimWarnToggle.CreateConfigPanel and aimWarnToggle:CreateConfigPanel({
+        Title = "Aim Warning Settings",
+        Tooltip = "Configure Aim Warning",
+    }) or HudTab
+
+    aimWarnPanel:CreateSlider({
+        Name = "Max Warning Range",
+        Flag = "dropzone_hud_aim_warn_range",
+        Range = { 100, 1500 },
+        Increment = 25,
+        Suffix = " st",
+        CurrentValue = hudCfg.aimWarnRange,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                hudCfg.aimWarnRange = math.clamp(parsed, 100, 1500)
+                refreshAimWarnSummary()
+            end
+        end,
+    })
+
+    aimWarnPanel:CreateSlider({
+        Name = "Aim Cone Angle",
+        Flag = "dropzone_hud_aim_warn_angle",
+        Range = { 4, 30 },
+        Increment = 1,
+        Suffix = "°",
+        CurrentValue = hudCfg.aimWarnAngle,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                hudCfg.aimWarnAngle = math.clamp(parsed, 4, 30)
+                refreshAimWarnSummary()
+            end
+        end,
+    })
+
+    aimWarnPanel:CreateToggle({
+        Name = "Require Line of Sight",
+        Flag = "dropzone_hud_aim_warn_los",
+        CurrentValue = hudCfg.aimWarnWallCheck,
+        Callback = function(enabled)
+            hudCfg.aimWarnWallCheck = enabled == true
+            refreshAimWarnSummary()
+        end,
+    })
+
+    aimWarnPanel:CreateToggle({
+        Name = "Only When Holding Weapon",
+        Flag = "dropzone_hud_aim_warn_weapon_only",
+        CurrentValue = hudCfg.aimWarnWeaponOnly,
+        Callback = function(enabled)
+            hudCfg.aimWarnWeaponOnly = enabled == true
+        end,
+    })
+
+    aimWarnPanel:CreateToggle({
+        Name = "Play Alert Ping Sound",
+        Flag = "dropzone_hud_aim_warn_sound",
+        CurrentValue = hudCfg.aimWarnSound,
+        Callback = function(enabled)
+            hudCfg.aimWarnSound = enabled == true
+        end,
+    })
+
+    -- 2. Off-Screen Threat Arrows
+    local arrowsToggle
+    local function formatArrowsSummary()
+        return string.format(
+            "%s · %dpx ring · %d st",
+            hudCfg.arrowsOffscreenOnly and "Off-screen" or "360° all",
+            math.floor(hudCfg.arrowsRadius + 0.5),
+            math.floor(hudCfg.arrowsMaxDist + 0.5)
+        )
+    end
+    local function refreshArrowsSummary()
+        if arrowsToggle and arrowsToggle.SetSummary then
+            arrowsToggle:SetSummary(formatArrowsSummary())
+        end
+    end
+
+    arrowsToggle = HudTab:CreateToggle({
+        Name = "Off-Screen Threat Arrows",
+        Summary = formatArrowsSummary(),
+        Flag = "dropzone_hud_threat_arrows",
+        CurrentValue = hudCfg.arrowsEnabled,
+        Callback = function(enabled)
+            hudCfg.arrowsEnabled = enabled == true
+            syncThreatHud()
+        end,
+    })
+
+    local arrowsPanel = arrowsToggle and arrowsToggle.CreateConfigPanel and arrowsToggle:CreateConfigPanel({
+        Title = "Threat Arrows Settings",
+        Tooltip = "Configure Threat Arrows",
+    }) or HudTab
+
+    arrowsPanel:CreateToggle({
+        Name = "Off-Screen Enemies Only",
+        Flag = "dropzone_hud_arrows_offscreen_only",
+        CurrentValue = hudCfg.arrowsOffscreenOnly,
+        Callback = function(enabled)
+            hudCfg.arrowsOffscreenOnly = enabled == true
+            refreshArrowsSummary()
+        end,
+    })
+
+    arrowsPanel:CreateSlider({
+        Name = "Ring Radius",
+        Flag = "dropzone_hud_arrows_radius",
+        Range = { 80, 320 },
+        Increment = 10,
+        Suffix = "px",
+        CurrentValue = hudCfg.arrowsRadius,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                hudCfg.arrowsRadius = math.clamp(parsed, 80, 320)
+                refreshArrowsSummary()
+            end
+        end,
+    })
+
+    arrowsPanel:CreateSlider({
+        Name = "Max Arrow Distance",
+        Flag = "dropzone_hud_arrows_max_dist",
+        Range = { 100, 1500 },
+        Increment = 25,
+        Suffix = " st",
+        CurrentValue = hudCfg.arrowsMaxDist,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                hudCfg.arrowsMaxDist = math.clamp(parsed, 100, 1500)
+                refreshArrowsSummary()
+            end
+        end,
+    })
+
+    arrowsPanel:CreateToggle({
+        Name = "Show Distance on Arrows",
+        Flag = "dropzone_hud_arrows_show_dist",
+        CurrentValue = hudCfg.arrowsShowDistance,
+        Callback = function(enabled)
+            hudCfg.arrowsShowDistance = enabled == true
+        end,
+    })
+
+    -- 3. Live Grenade / Throwable Warning
+    local grenadeToggle
+    local function formatGrenadeSummary()
+        return string.format(
+            "%d st · %s",
+            math.floor(hudCfg.grenadeMaxDist + 0.5),
+            hudCfg.grenadeIncludeSmoke and "All throwables" or "Frag/Molotov/Stun"
+        )
+    end
+    local function refreshGrenadeSummary()
+        if grenadeToggle and grenadeToggle.SetSummary then
+            grenadeToggle:SetSummary(formatGrenadeSummary())
+        end
+    end
+
+    grenadeToggle = HudTab:CreateToggle({
+        Name = "Live Grenade & Throwable Warning",
+        Summary = formatGrenadeSummary(),
+        Flag = "dropzone_hud_grenade_warn",
+        CurrentValue = hudCfg.grenadeEnabled,
+        Callback = function(enabled)
+            hudCfg.grenadeEnabled = enabled == true
+            syncThreatHud()
+        end,
+    })
+
+    local grenadePanel = grenadeToggle and grenadeToggle.CreateConfigPanel and grenadeToggle:CreateConfigPanel({
+        Title = "Grenade Warning Settings",
+        Tooltip = "Configure Grenade Warning",
+    }) or HudTab
+
+    grenadePanel:CreateSlider({
+        Name = "Max Detection Range",
+        Flag = "dropzone_hud_grenade_max_dist",
+        Range = { 60, 600 },
+        Increment = 20,
+        Suffix = " st",
+        CurrentValue = hudCfg.grenadeMaxDist,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                hudCfg.grenadeMaxDist = math.clamp(parsed, 60, 600)
+                refreshGrenadeSummary()
+            end
+        end,
+    })
+
+    grenadePanel:CreateToggle({
+        Name = "Include Smoke Grenades",
+        Flag = "dropzone_hud_grenade_smoke",
+        CurrentValue = hudCfg.grenadeIncludeSmoke,
+        Callback = function(enabled)
+            hudCfg.grenadeIncludeSmoke = enabled == true
+            refreshGrenadeSummary()
+        end,
+    })
+
+    grenadePanel:CreateToggle({
+        Name = "3D Highlight Throwables",
+        Flag = "dropzone_hud_grenade_highlight",
+        CurrentValue = hudCfg.grenadeHighlight,
+        Callback = function(enabled)
+            hudCfg.grenadeHighlight = enabled == true
+        end,
+    })
+
+    -- 4. Enemy Info Tags (HP, Knocked, Armor/Helmet, Weapon, Crown Streak)
+    local infoTagsToggle
+    local function formatInfoTagsSummary()
+        local parts = { "HP" }
+        if hudCfg.infoTagsWeapon then
+            table.insert(parts, "Weapon")
+        end
+        if hudCfg.infoTagsGear then
+            table.insert(parts, "Gear")
+        end
+        if hudCfg.infoTagsCrown then
+            table.insert(parts, "Crown")
+        end
+        return table.concat(parts, " · ") .. " · " .. tostring(math.floor(hudCfg.infoTagsMaxDist + 0.5)) .. " st"
+    end
+    local function refreshInfoTagsSummary()
+        if infoTagsToggle and infoTagsToggle.SetSummary then
+            infoTagsToggle:SetSummary(formatInfoTagsSummary())
+        end
+    end
+
+    infoTagsToggle = HudTab:CreateToggle({
+        Name = "Enemy Info Tags",
+        Summary = formatInfoTagsSummary(),
+        Flag = "dropzone_hud_info_tags",
+        CurrentValue = hudCfg.infoTagsEnabled,
+        Callback = function(enabled)
+            hudCfg.infoTagsEnabled = enabled == true
+            syncThreatHud()
+        end,
+    })
+
+    local infoPanel = infoTagsToggle and infoTagsToggle.CreateConfigPanel and infoTagsToggle:CreateConfigPanel({
+        Title = "Enemy Info Tag Settings",
+        Tooltip = "Configure Enemy Info Tags",
+    }) or HudTab
+
+    infoPanel:CreateSlider({
+        Name = "Max Tag Distance",
+        Flag = "dropzone_hud_info_max_dist",
+        Range = { 100, 2000 },
+        Increment = 50,
+        Suffix = " st",
+        CurrentValue = hudCfg.infoTagsMaxDist,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                hudCfg.infoTagsMaxDist = math.clamp(parsed, 100, 2000)
+                refreshInfoTagsSummary()
+            end
+        end,
+    })
+
+    infoPanel:CreateToggle({
+        Name = "Show Equipped Weapon",
+        Flag = "dropzone_hud_info_weapon",
+        CurrentValue = hudCfg.infoTagsWeapon,
+        Callback = function(enabled)
+            hudCfg.infoTagsWeapon = enabled == true
+            refreshInfoTagsSummary()
+        end,
+    })
+
+    infoPanel:CreateToggle({
+        Name = "Show Helmet & Vest Tier",
+        Flag = "dropzone_hud_info_gear",
+        CurrentValue = hudCfg.infoTagsGear,
+        Callback = function(enabled)
+            hudCfg.infoTagsGear = enabled == true
+            refreshInfoTagsSummary()
+        end,
+    })
+
+    infoPanel:CreateToggle({
+        Name = "Show Crown Win-Streak Badge",
+        Content = "Highlights crowned bounty targets with tier color and streak count",
+        Flag = "dropzone_hud_info_crown",
+        CurrentValue = hudCfg.infoTagsCrown,
+        Callback = function(enabled)
+            hudCfg.infoTagsCrown = enabled == true
+            refreshInfoTagsSummary()
+        end,
+    })
+
+    infoPanel:CreateToggle({
+        Name = "Show Distance",
+        Flag = "dropzone_hud_info_distance",
+        CurrentValue = hudCfg.infoTagsDistance,
+        Callback = function(enabled)
+            hudCfg.infoTagsDistance = enabled == true
+        end,
+    })
+
+    HudTab:CreateToggle({
+        Name = "Threat HUD Include Bots",
+        Content = "Applies to Aim Warning, Threat Arrows, and Enemy Info Tags",
+        Flag = "dropzone_hud_include_bots",
+        CurrentValue = hudCfg.includeBots,
+        Callback = function(enabled)
+            hudCfg.includeBots = enabled == true
+        end,
+    })
+
+    HudTab:CreateSection("Match & Event Alerts")
+
+    HudTab:CreateToggle({
+        Name = "Zone & Red Zone Barrage HUD",
+        Content = "Top tactical pill showing Zone Phase, timer, distance to next circle, and Red Zone bombardment escape warning",
+        Flag = "dropzone_hud_zone_barrage",
+        CurrentValue = hudCfg.zoneHudEnabled,
+        Callback = function(enabled)
+            hudCfg.zoneHudEnabled = enabled == true
+            syncThreatHud()
+        end,
+    })
+
+    HudTab:CreateToggle({
+        Name = "Enemy Recall Tower Alert",
+        Content = "Alerts with distance & compass direction whenever an enemy starts channeling a Recall Uplink Tower",
+        Flag = "dropzone_hud_recall_alert",
+        CurrentValue = hudCfg.recallAlertEnabled,
+        Callback = function(enabled)
+            hudCfg.recallAlertEnabled = enabled == true
+            syncThreatHud()
+        end,
+    })
+end
+createThreatHudTab()
 
 -- */  Visuals & Performance Tab  /* --
 local function createVisualsTab()
@@ -3531,11 +3847,14 @@ local function createVisualsTab()
 
     local vCfg = {
         noFog = false,
-        noSnow = false,
         brightDaylight = false,
         clockTime = 14,
         reduceFoliage = false,
         foliageTransparency = 0.85,
+        noFlash = false,
+        clearScreenFx = false,
+        noSmoke = false,
+        clearScope = false,
         disableStreamOcclusion = false,
         viewDistanceOverride = false,
         viewDistance = 1500,
@@ -3673,7 +3992,7 @@ local function createVisualsTab()
 
     VisualsTab:CreateButton({
         Name = "Preset: Spotting Clarity",
-        Content = "No fog/snow/shadows, bright daylight, thin foliage, StreamSight un-occlude & max view distance",
+        Content = "No fog/shadows, bright daylight, thin foliage, clear flash/zone/scope FX, StreamSight un-occlude & max view distance",
         Callback = function()
             task.spawn(function()
                 local ctrl = ensureVisualsCtrl()
@@ -3683,11 +4002,14 @@ local function createVisualsTab()
                 applyingPreset = true
                 ctrl.applyPreset("Spotting Clarity")
                 setHandleValue(uiHandles.noFog, vCfg.noFog)
-                setHandleValue(uiHandles.noSnow, vCfg.noSnow)
                 setHandleValue(uiHandles.brightDaylight, vCfg.brightDaylight)
                 setHandleValue(uiHandles.clockTime, vCfg.clockTime)
                 setHandleValue(uiHandles.reduceFoliage, vCfg.reduceFoliage)
                 setHandleValue(uiHandles.foliageTransparency, vCfg.foliageTransparency)
+                setHandleValue(uiHandles.noFlash, vCfg.noFlash)
+                setHandleValue(uiHandles.clearScreenFx, vCfg.clearScreenFx)
+                setHandleValue(uiHandles.noSmoke, vCfg.noSmoke)
+                setHandleValue(uiHandles.clearScope, vCfg.clearScope)
                 setHandleValue(uiHandles.disableStreamOcclusion, vCfg.disableStreamOcclusion)
                 setHandleValue(uiHandles.viewDistanceOverride, vCfg.viewDistanceOverride)
                 setHandleValue(uiHandles.viewDistance, vCfg.viewDistance)
@@ -3706,7 +4028,7 @@ local function createVisualsTab()
 
     VisualsTab:CreateButton({
         Name = "Preset: Max FPS",
-        Content = "Low textures, no shadows/clouds/snow/fog, hide foliage clutter & reduced particles",
+        Content = "Low textures, no shadows/clouds/fog, hide foliage clutter, clear screen FX & reduced particles",
         Callback = function()
             task.spawn(function()
                 local ctrl = ensureVisualsCtrl()
@@ -3716,10 +4038,13 @@ local function createVisualsTab()
                 applyingPreset = true
                 ctrl.applyPreset("Max FPS")
                 setHandleValue(uiHandles.noFog, vCfg.noFog)
-                setHandleValue(uiHandles.noSnow, vCfg.noSnow)
                 setHandleValue(uiHandles.brightDaylight, vCfg.brightDaylight)
                 setHandleValue(uiHandles.reduceFoliage, vCfg.reduceFoliage)
                 setHandleValue(uiHandles.foliageTransparency, vCfg.foliageTransparency)
+                setHandleValue(uiHandles.noFlash, vCfg.noFlash)
+                setHandleValue(uiHandles.clearScreenFx, vCfg.clearScreenFx)
+                setHandleValue(uiHandles.noSmoke, vCfg.noSmoke)
+                setHandleValue(uiHandles.clearScope, vCfg.clearScope)
                 setHandleValue(uiHandles.disableStreamOcclusion, vCfg.disableStreamOcclusion)
                 setHandleValue(uiHandles.viewDistanceOverride, vCfg.viewDistanceOverride)
                 setHandleValue(uiHandles.viewDistance, vCfg.viewDistance)
@@ -3738,7 +4063,7 @@ local function createVisualsTab()
 
     VisualsTab:CreateButton({
         Name = "Preset: Default (Restore)",
-        Content = "Restores original Dropzone lighting, fog, snow, foliage, and render settings",
+        Content = "Restores original Dropzone lighting, fog, foliage, combat screen FX, and render settings",
         Callback = function()
             task.spawn(function()
                 local ctrl = ensureVisualsCtrl()
@@ -3748,9 +4073,12 @@ local function createVisualsTab()
                 applyingPreset = true
                 ctrl.applyPreset("Default")
                 setHandleValue(uiHandles.noFog, false)
-                setHandleValue(uiHandles.noSnow, false)
                 setHandleValue(uiHandles.brightDaylight, false)
                 setHandleValue(uiHandles.reduceFoliage, false)
+                setHandleValue(uiHandles.noFlash, false)
+                setHandleValue(uiHandles.clearScreenFx, false)
+                setHandleValue(uiHandles.noSmoke, false)
+                setHandleValue(uiHandles.clearScope, false)
                 setHandleValue(uiHandles.disableStreamOcclusion, false)
                 setHandleValue(uiHandles.viewDistanceOverride, false)
                 setHandleValue(uiHandles.disableFarView, false)
@@ -3766,7 +4094,7 @@ local function createVisualsTab()
         end,
     })
 
-    VisualsTab:CreateSection("Visibility Enhancers")
+    VisualsTab:CreateSection("World Visibility")
 
     uiHandles.noFog = VisualsTab:CreateToggle({
         Name = "Remove Fog & Haze",
@@ -3775,17 +4103,6 @@ local function createVisualsTab()
         CurrentValue = vCfg.noFog,
         Callback = function(enabled)
             vCfg.noFog = enabled == true
-            applyVisuals()
-        end,
-    })
-
-    uiHandles.noSnow = VisualsTab:CreateToggle({
-        Name = "Disable Snowfall",
-        Content = "Pauses Dropzone's ChristmasSnowfall particles",
-        Flag = "dropzone_vis_no_snow",
-        CurrentValue = vCfg.noSnow,
-        Callback = function(enabled)
-            vCfg.noSnow = enabled == true
             applyVisuals()
         end,
     })
@@ -3872,6 +4189,52 @@ local function createVisualsTab()
                     applyVisuals()
                 end
             end
+        end,
+    })
+
+    VisualsTab:CreateSection("Combat Screen Clarity")
+
+    uiHandles.noFlash = VisualsTab:CreateToggle({
+        Name = "Anti-Flashbang (No Stun Blind)",
+        Content = "Blocks Stun Grenade whiteout screen and ear-ringing audio",
+        Flag = "dropzone_vis_no_flash",
+        CurrentValue = vCfg.noFlash,
+        Callback = function(enabled)
+            vCfg.noFlash = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.clearScreenFx = VisualsTab:CreateToggle({
+        Name = "Clear Zone & Damage Screen FX",
+        Content = "Hides Blue Zone tint/blur/shock, low-HP desaturation, hit splatters, and shot edge dimming",
+        Flag = "dropzone_vis_clear_screen_fx",
+        CurrentValue = vCfg.clearScreenFx,
+        Callback = function(enabled)
+            vCfg.clearScreenFx = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.noSmoke = VisualsTab:CreateToggle({
+        Name = "Clear Smoke Clouds",
+        Content = "Clears Smoke Grenade particle clouds for clear sightlines",
+        Flag = "dropzone_vis_no_smoke",
+        CurrentValue = vCfg.noSmoke,
+        Callback = function(enabled)
+            vCfg.noSmoke = enabled == true
+            applyVisuals()
+        end,
+    })
+
+    uiHandles.clearScope = VisualsTab:CreateToggle({
+        Name = "Clear Scope Peripheral Frost",
+        Content = "Removes peripheral frost blur around sniper scopes while keeping the reticle sharp",
+        Flag = "dropzone_vis_clear_scope",
+        CurrentValue = vCfg.clearScope,
+        Callback = function(enabled)
+            vCfg.clearScope = enabled == true
+            applyVisuals()
         end,
     })
 
@@ -4583,227 +4946,22 @@ local function createAudioTab()
 end
 createAudioTab()
 
--- */  Socks Tab  /* --
-local function createSocksTab()
-    local SocksTab = Window:CreateTab("Socks", "gift")
-
-    local cfg = {
-        espEnabled = false,
-        radarEnabled = false,
-        espGoldenOnly = false,
-        espShowDistance = true,
-        espMaxDistance = 1500,
-    }
-
-    local socksMod = nil
-    local socksCtrl = nil
-    local loadingSocks = false
-
-    local function parseSliderNumber(value)
-        local n = tonumber(value)
-        if not n and type(value) == "table" then
-            n = tonumber(value[1])
-        end
-        return n
-    end
-
-    local function loadSocksMod()
-        if socksMod then
-            return socksMod
-        end
-
-        local loadFn = shared.__sempatpanick_load_function_module
-        if type(loadFn) == "function" then
-            local okMod, mod = pcall(loadFn, "games/dropzone_socks")
-            if okMod and type(mod) == "table" and type(mod.create) == "function" then
-                socksMod = mod
-                return mod
-            end
-        end
-
-        local okReq, mod = pcall(function()
-            return require("../../functions/games/dropzone_socks")
-        end)
-        if okReq and type(mod) == "table" and type(mod.create) == "function" then
-            socksMod = mod
-            return mod
-        end
-
-        local okHttp, source = pcall(function()
-            return game:HttpGet(baseURL .. "/functions/games/dropzone_socks.lua")
-        end)
-        if not okHttp or type(source) ~= "string" or #source < 32 then
-            warn("[Dropzone Socks] HttpGet failed:", tostring(source))
-            return nil
-        end
-
-        source = stripSourceBom(source)
-        local compile = loadstring or load
-        if type(compile) ~= "function" then
-            warn("[Dropzone Socks] loadstring/load unavailable")
-            return nil
-        end
-
-        local chunk, compileErr = compile(source, "functions/games/dropzone_socks")
-        if type(chunk) ~= "function" then
-            warn("[Dropzone Socks] compile failed:", tostring(compileErr))
-            return nil
-        end
-
-        local okRun, loaded = pcall(chunk)
-        if not okRun or type(loaded) ~= "table" or type(loaded.create) ~= "function" then
-            warn("[Dropzone Socks] module execute failed:", tostring(loaded))
-            return nil
-        end
-
-        socksMod = loaded
-        return loaded
-    end
-
-    local function ensureSocksCtrl()
-        if socksCtrl then
-            return socksCtrl
-        end
-        if loadingSocks then
-            local waitStart = os.clock()
-            while loadingSocks and (os.clock() - waitStart) < 8 do
-                task.wait(0.05)
-            end
-            return socksCtrl
-        end
-
-        loadingSocks = true
-        local mod = loadSocksMod()
-        if mod then
-            local okNew, ctrl = pcall(mod.create, cfg)
-            if okNew and type(ctrl) == "table" then
-                socksCtrl = ctrl
-            else
-                warn("[Dropzone Socks] controller init failed:", tostring(ctrl))
-            end
-        end
-        loadingSocks = false
-        return socksCtrl
-    end
-
-    SocksTab:CreateSection("Socks ESP")
-
-    local socksEspToggle
-    local function formatSocksSummary()
-        local filterText = cfg.espGoldenOnly and "Golden only" or "All socks"
-        local distText = cfg.espMaxDistance >= 4000 and "Map-wide" or (tostring(math.floor(cfg.espMaxDistance + 0.5)) .. " st")
-        return filterText .. " · " .. distText
-    end
-    local function refreshSocksSummary()
-        if socksEspToggle and socksEspToggle.SetSummary then
-            socksEspToggle:SetSummary(formatSocksSummary())
-        end
-    end
-
-    socksEspToggle = SocksTab:CreateToggle({
-        Name = "Enable Socks ESP",
-        Summary = formatSocksSummary(),
-        Flag = "dropzone_socks_esp_enabled",
-        CurrentValue = cfg.espEnabled,
-        Callback = function(enabled)
-            cfg.espEnabled = enabled == true
-            task.spawn(function()
-                local ctrl = ensureSocksCtrl()
-                if ctrl and type(ctrl.setEspEnabled) == "function" then
-                    ctrl.setEspEnabled(cfg.espEnabled)
-                end
-            end)
-        end,
-    })
-
-    local socksPanel = socksEspToggle and socksEspToggle.CreateConfigPanel and socksEspToggle:CreateConfigPanel({
-        Title = "Socks ESP Settings",
-        Tooltip = "Configure Socks ESP",
-    }) or SocksTab
-
-    socksPanel:CreateToggle({
-        Name = "Show Socks on Radar",
-        Content = "Shows sock positions on Minimap & Full Map (Mint = Normal, Gold = Golden 10x)",
-        Flag = "dropzone_socks_radar_enabled",
-        CurrentValue = cfg.radarEnabled,
-        Callback = function(enabled)
-            cfg.radarEnabled = enabled == true
-            task.spawn(function()
-                local ctrl = ensureSocksCtrl()
-                if ctrl and type(ctrl.setRadarEnabled) == "function" then
-                    ctrl.setRadarEnabled(cfg.radarEnabled)
-                end
-            end)
-        end,
-    })
-
-    socksPanel:CreateToggle({
-        Name = "ESP Golden Socks Only",
-        Flag = "dropzone_socks_esp_golden_only",
-        CurrentValue = cfg.espGoldenOnly,
-        Callback = function(enabled)
-            cfg.espGoldenOnly = enabled == true
-            refreshSocksSummary()
-            if socksCtrl and type(socksCtrl.refreshRadar) == "function" then
-                socksCtrl.refreshRadar()
-            end
-        end,
-    })
-
-    socksPanel:CreateToggle({
-        Name = "ESP Show Distance",
-        Flag = "dropzone_socks_esp_distance",
-        CurrentValue = cfg.espShowDistance,
-        Callback = function(enabled)
-            cfg.espShowDistance = enabled == true
-        end,
-    })
-
-    socksPanel:CreateSlider({
-        Name = "ESP Max Distance",
-        Content = "Set to 4000 for unlimited map-wide range",
-        Flag = "dropzone_socks_esp_max_dist",
-        Range = { 100, 4000 },
-        Increment = 50,
-        Suffix = " st",
-        CurrentValue = cfg.espMaxDistance,
-        Callback = function(value)
-            local parsed = parseSliderNumber(value)
-            if parsed then
-                cfg.espMaxDistance = math.clamp(parsed, 100, 4000)
-                refreshSocksSummary()
-            end
-        end,
-    })
-
-    -- Pre-initialize listener early so ChristmasSocks Field/Added/Removed events are captured immediately
-    task.defer(function()
-        local ctrl = ensureSocksCtrl()
-        if ctrl then
-            ctrl.refreshSocks()
-            if cfg.espEnabled and type(ctrl.setEspEnabled) == "function" then
-                ctrl.setEspEnabled(true)
-            end
-            if cfg.radarEnabled and type(ctrl.setRadarEnabled) == "function" then
-                ctrl.setRadarEnabled(true)
-            end
-        end
-    end)
-end
-createSocksTab()
-
 -- */  Lobby & Auto-Claim Tab  /* --
 local function createLobbyTab()
     local LobbyTab = Window:CreateTab("Lobby", "trophy")
 
     local lCfg = {
         autoClaim = false,
+        claimDaily = true,
+        claimCommunity = true,
+        syncPassRank = true,
         autoReady = false,
         autoReadyDelay = 3,
         autoExitMatch = false,
         autoExitDelay = 4,
         autoExitOnlyOnFinal = true,
         autoDmRematch = false,
+        prefGame = "Classic",
         prefMode = "Squad",
         prefPerspective = "TPP",
         prefFill = true,
@@ -4919,16 +5077,73 @@ local function createLobbyTab()
         end)
     end
 
-    LobbyTab:CreateSection("Auto-Claim & Quests")
+    LobbyTab:CreateSection("Auto-Claim & Rewards")
 
-    LobbyTab:CreateToggle({
-        Name = "Auto-Claim Free Rewards & Sync Quests",
-        Content = "Claims eligible Community rewards and syncs Season/Quest/Christmas/Rank state in Lobby (never spends currency)",
+    local autoClaimToggle
+    local function formatAutoClaimSummary()
+        local items = {}
+        if lCfg.claimDaily then
+            table.insert(items, "Daily Rewards")
+        end
+        if lCfg.claimCommunity then
+            table.insert(items, "Community")
+        end
+        if lCfg.syncPassRank then
+            table.insert(items, "Quests & Rank")
+        end
+        return #items > 0 and table.concat(items, " · ") or "No actions selected"
+    end
+    local function refreshAutoClaimSummary()
+        if autoClaimToggle and autoClaimToggle.SetSummary then
+            autoClaimToggle:SetSummary(formatAutoClaimSummary())
+        end
+    end
+
+    autoClaimToggle = LobbyTab:CreateToggle({
+        Name = "Auto-Claim Free Rewards & Sync",
+        Summary = formatAutoClaimSummary(),
+        Content = "Claims free Daily Rewards & Community rewards and syncs Season/Quest/Rank state in Lobby (never spends DZ or Robux)",
         Flag = "dropzone_lobby_auto_claim",
         CurrentValue = lCfg.autoClaim,
         Callback = function(enabled)
             lCfg.autoClaim = enabled == true
             syncLobby()
+        end,
+    })
+
+    local claimPanel = autoClaimToggle and autoClaimToggle.CreateConfigPanel and autoClaimToggle:CreateConfigPanel({
+        Title = "Auto-Claim Settings",
+        Tooltip = "Configure Free Auto-Claims",
+    }) or LobbyTab
+
+    claimPanel:CreateToggle({
+        Name = "Claim Daily Rewards",
+        Content = "Auto-claims free daily DZ streak reward (never spends Robux to restore)",
+        Flag = "dropzone_lobby_claim_daily",
+        CurrentValue = lCfg.claimDaily,
+        Callback = function(enabled)
+            lCfg.claimDaily = enabled == true
+            refreshAutoClaimSummary()
+        end,
+    })
+
+    claimPanel:CreateToggle({
+        Name = "Claim Community Reward",
+        Flag = "dropzone_lobby_claim_community",
+        CurrentValue = lCfg.claimCommunity,
+        Callback = function(enabled)
+            lCfg.claimCommunity = enabled == true
+            refreshAutoClaimSummary()
+        end,
+    })
+
+    claimPanel:CreateToggle({
+        Name = "Sync Season, Quests & Rank",
+        Flag = "dropzone_lobby_sync_pass_rank",
+        CurrentValue = lCfg.syncPassRank,
+        Callback = function(enabled)
+            lCfg.syncPassRank = enabled == true
+            refreshAutoClaimSummary()
         end,
     })
 
@@ -4945,7 +5160,7 @@ local function createLobbyTab()
     })
 
     LobbyTab:CreateButton({
-        Name = "Show Quest Progress Summary",
+        Name = "Show Daily Streak & Quest Progress",
         Callback = function()
             task.spawn(function()
                 local ctrl = ensureLobbyCtrl()
@@ -5096,6 +5311,20 @@ local function createLobbyTab()
     LobbyTab:CreateSection("Lobby Match Setup")
 
     LobbyTab:CreateDropdown({
+        Name = "Game",
+        Flag = "dropzone_lobby_game",
+        Options = { "Classic", "Deathmatch" },
+        CurrentOption = { lCfg.prefGame },
+        MultipleOptions = false,
+        Callback = function(option)
+            local picked = dropdownFirst(option)
+            if type(picked) == "string" and #picked > 0 then
+                lCfg.prefGame = picked
+            end
+        end,
+    })
+
+    LobbyTab:CreateDropdown({
         Name = "Mode",
         Flag = "dropzone_lobby_mode",
         Options = { "Solo", "Duo", "Squad" },
@@ -5152,10 +5381,12 @@ local function createLobbyTab()
             task.spawn(function()
                 local ctrl = ensureLobbyCtrl()
                 if ctrl and type(ctrl.applyLobbyPrefs) == "function" then
-                    ctrl.applyLobbyPrefs(lCfg.prefMode, lCfg.prefPerspective, lCfg.prefFill, lCfg.prefMap)
+                    ctrl.applyLobbyPrefs(lCfg.prefMode, lCfg.prefPerspective, lCfg.prefFill, lCfg.prefMap, lCfg.prefGame)
                     mountNotify({
                         Title = "Lobby Setup",
-                        Content = string.format("%s · %s · %s · Fill %s", lCfg.prefMode, lCfg.prefPerspective, lCfg.prefMap, lCfg.prefFill and "ON" or "OFF"),
+                        Content = lCfg.prefGame == "Deathmatch"
+                            and "Deathmatch (TPP)"
+                            or string.format("%s · %s · %s · %s · Fill %s", lCfg.prefGame, lCfg.prefMode, lCfg.prefPerspective, lCfg.prefMap, lCfg.prefFill and "ON" or "OFF"),
                     })
                 end
             end)
