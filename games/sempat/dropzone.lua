@@ -6,6 +6,7 @@ local cloneref = (cloneref or clonereference or function(instance) return instan
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = cloneref(game:GetService("ReplicatedStorage"))
 local Workspace = game:GetService("Workspace")
 
@@ -162,6 +163,69 @@ do
                 function stub:applyMicroSway(_camPos, pos) return pos end
                 function stub:steerDirection(_cur, dst) return dst end
                 function stub:resolveNearestZonePos(char, getPos) return getPos(char, "Head"), "Head", 0 end
+                return stub
+            end,
+        }
+    end
+end
+
+-- */  Smart Auto Throw (module)  /* --
+local smartThrowMod
+do
+    local loadFn = shared.__sempatpanick_load_function_module
+    if type(loadFn) == "function" then
+        local okMod, mod = pcall(loadFn, "games/dropzone_smart_throw")
+        if okMod and type(mod) == "table" and type(mod.create) == "function" then
+            smartThrowMod = mod
+        end
+    end
+    if not smartThrowMod then
+        local okReq, mod = pcall(function()
+            return require("../../functions/games/dropzone_smart_throw")
+        end)
+        if okReq and type(mod) == "table" and type(mod.create) == "function" then
+            smartThrowMod = mod
+        end
+    end
+    if not smartThrowMod then
+        local okHttp, source = pcall(function()
+            return game:HttpGet(baseURL .. "/functions/games/dropzone_smart_throw.lua")
+        end)
+        if okHttp and type(source) == "string" and #source > 16 then
+            source = stripSourceBom(source)
+            local chunk = (loadstring or load)(source, "functions/games/dropzone_smart_throw")
+            if type(chunk) == "function" then
+                local okRun, mod = pcall(chunk)
+                if okRun and type(mod) == "table" and type(mod.create) == "function" then
+                    smartThrowMod = mod
+                end
+            end
+        end
+    end
+    if not smartThrowMod then
+        smartThrowMod = {
+            create = function()
+                local stub = {
+                    config = {
+                        enabled = false,
+                        triggerMode = "Auto Throw",
+                        maxRange = 160,
+                        fovRadius = 220,
+                        allowWallBounce = true,
+                        allowHighArc = true,
+                        allowUnderhand = true,
+                        autoCookFrag = true,
+                        movePrediction = true,
+                        showTrajectory = true,
+                        includeSmoke = false,
+                    },
+                }
+                function stub:isActive() return false end
+                function stub:hidePreview() end
+                function stub:stepPre() return false end
+                function stub:stepPost() end
+                function stub:reset() end
+                function stub:destroy() end
                 return stub
             end,
         }
@@ -2518,6 +2582,21 @@ local function createCombatTab()
         return true, eyeReady and (vmReady or elapsed >= adsDelay)
     end
 
+    local smartThrow = smartThrowMod.create({
+        Workspace = Workspace,
+        ReplicatedStorage = ReplicatedStorage,
+        UserInputService = UserInputService,
+        CollectionService = CollectionService,
+        LocalPlayer = LocalPlayer,
+        resolveInputClientService = resolveInputClientService,
+        isValidEnemyCharacter = isValidEnemyCharacter,
+        collectEnemyCandidates = collectEnemyCandidates,
+        scoreEnemyCandidate = scoreEnemyCandidate,
+        isBetterCandidate = isBetterCandidate,
+        getScreenDistanceInFov = getScreenDistanceInFov,
+        applyAimDirection = applyAimDirection,
+    })
+
     local function stepAimbotPre()
         pendingFallbackTargetPos = nil
 
@@ -2526,6 +2605,7 @@ local function createCombatTab()
             resetAutoShootScopeTracking()
             releaseAutoShootTrigger()
             releaseAutoPeek(true, nil)
+            smartThrow:reset()
             lockedTargetModel = nil
             aimHumanizer:reset(true)
             return
@@ -2533,6 +2613,14 @@ local function createCombatTab()
 
         local localCharacter = resolveLocalCharacter()
         local camService = resolveCameraClientService()
+
+        -- Smart Auto Throw (Frag, Molotov, Stun, Smoke): active only while holding a throwable
+        if smartThrow:stepPre(camera, localCharacter, camService) then
+            resetAutoShootScopeTracking()
+            releaseAutoShootTrigger()
+            releaseAutoPeek(true, localCharacter)
+            return
+        end
 
         -- Auto Shoot with Aimbot: combines all Aimbot settings (Target, Priority, Wall Check,
         -- Bullet Drop, Movement Prediction, Smoothness, Max Turn Speed, Switch Delay,
@@ -2733,11 +2821,14 @@ local function createCombatTab()
                 fireAutoShootTrigger(state, stats)
             end
         end
+
+        smartThrow:stepPost()
     end
 
     local function stopCombatLoop()
         releaseAutoShootTrigger()
         releaseAutoPeek(true, resolveLocalCharacter())
+        smartThrow:reset()
         lockedTargetModel = nil
         pendingFallbackTargetPos = nil
         table.clear(targetVelTracker)
@@ -2752,7 +2843,7 @@ local function createCombatTab()
     end
 
     local function syncCombatLoop()
-        if aimbotEnabled or autoShoot.enabled then
+        if aimbotEnabled or autoShoot.enabled or smartThrow:isActive() then
             if not autoShoot.loopBound then
                 autoShoot.loopBound = true
                 pcall(function()
@@ -3165,6 +3256,185 @@ local function createCombatTab()
             end
         end,
     })
+
+    local function setupSmartThrowSection()
+        local smartThrowToggle
+        local function formatSmartThrowSummary()
+            local cfg = smartThrow.config
+            local extras = {}
+            if cfg.autoCookFrag then
+                table.insert(extras, "Auto Cook")
+            end
+            if cfg.allowWallBounce then
+                table.insert(extras, "Bank")
+            end
+            local extraText = #extras > 0 and (" · " .. table.concat(extras, " & ")) or ""
+            return string.format("%s%s · %d st", tostring(cfg.triggerMode), extraText, math.floor(cfg.maxRange + 0.5))
+        end
+        local function refreshSmartThrowSummary()
+            if smartThrowToggle and smartThrowToggle.SetSummary then
+                smartThrowToggle:SetSummary(formatSmartThrowSummary())
+            end
+        end
+
+        smartThrowToggle = MainTab:CreateToggle({
+            Name = "Smart Auto Throw",
+            Summary = formatSmartThrowSummary(),
+            Content = "Smart ballistic aim & throw for Frag, Molotov, Stun & Smoke (window glass compensation, cover side-splash & wall bank shots)",
+            Flag = "dropzone_smart_throw_enabled",
+            CurrentValue = false,
+            Keybind = "J",
+            KeybindFlag = "dropzone_smart_throw_hotkey",
+            IgnoreGameProcessed = true,
+            Callback = function(enabled)
+                smartThrow.config.enabled = enabled == true
+                if not smartThrow.config.enabled then
+                    smartThrow:reset()
+                end
+                syncCombatLoop()
+                mountNotify({
+                    Title = "Smart Auto Throw",
+                    Content = smartThrow.config.enabled
+                        and ("Enabled (" .. tostring(smartThrow.config.triggerMode) .. " · equip Frag / Molotov / Stun)")
+                        or "Disabled",
+                })
+            end,
+        })
+
+        local throwPanel = smartThrowToggle and smartThrowToggle.CreateConfigPanel and smartThrowToggle:CreateConfigPanel({
+            Title = "Smart Throw Settings",
+            Tooltip = "Configure Smart Auto Throw",
+        }) or nil
+
+        local throwTriggerTarget = throwPanel and throwPanel:CreateGroup("Trigger & Targeting") or MainTab
+        local throwPhysicsTarget = throwPanel and throwPanel:CreateGroup("Trajectory & Physics") or MainTab
+
+        throwTriggerTarget:CreateDropdown({
+            Name = "Throw Trigger Mode",
+            Content = "Auto Throw pulls pin & throws automatically when holding a throwable; On Pin Pull aims only while you hold LMB",
+            Flag = "dropzone_smart_throw_mode",
+            Options = { "Auto Throw", "On Pin Pull (LMB)" },
+            CurrentOption = { smartThrow.config.triggerMode },
+            MultipleOptions = false,
+            Callback = function(value)
+                local picked = dropdownFirst(value)
+                if picked == "Auto Throw" or picked == "On Pin Pull (LMB)" then
+                    smartThrow.config.triggerMode = picked
+                    refreshSmartThrowSummary()
+                end
+            end,
+        })
+
+        throwTriggerTarget:CreateSlider({
+            Name = "Max Throw Range",
+            Content = "Max distance to search for throwable targets",
+            Flag = "dropzone_smart_throw_range",
+            Range = { 30, 220 },
+            Increment = 5,
+            Suffix = " st",
+            CurrentValue = smartThrow.config.maxRange,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    smartThrow.config.maxRange = math.clamp(parsed, 30, 220)
+                    refreshSmartThrowSummary()
+                end
+            end,
+        })
+
+        throwTriggerTarget:CreateSlider({
+            Name = "Throw FOV Radius",
+            Content = "Screen radius around crosshair used to pick a throwable target",
+            Flag = "dropzone_smart_throw_fov",
+            Range = { 60, 500 },
+            Increment = 10,
+            Suffix = "px",
+            CurrentValue = smartThrow.config.fovRadius,
+            Callback = function(value)
+                local parsed = parseSliderNumber(value)
+                if parsed then
+                    smartThrow.config.fovRadius = math.clamp(parsed, 60, 500)
+                end
+            end,
+        })
+
+        throwTriggerTarget:CreateToggle({
+            Name = "Include Smoke Grenade",
+            Content = "Also auto-aim/throw Smoke Grenades at enemies (leave Off to keep Smokes for manual cover/revives)",
+            Flag = "dropzone_smart_throw_include_smoke",
+            CurrentValue = smartThrow.config.includeSmoke,
+            Callback = function(enabled)
+                smartThrow.config.includeSmoke = enabled == true
+            end,
+        })
+
+        throwPhysicsTarget:CreateToggle({
+            Name = "Auto Cook Frag",
+            Content = "Automatically cook Frag grenades to match flight time so they detonate right on arrival",
+            Flag = "dropzone_smart_throw_auto_cook",
+            CurrentValue = smartThrow.config.autoCookFrag,
+            Callback = function(enabled)
+                smartThrow.config.autoCookFrag = enabled == true
+                refreshSmartThrowSummary()
+            end,
+        })
+
+        throwPhysicsTarget:CreateToggle({
+            Name = "Wall Bank / Bounce Shots",
+            Content = "Bounce Frag/Stun off interior walls or shatter Molotov on nearby room walls when direct paths are blocked",
+            Flag = "dropzone_smart_throw_wall_bounce",
+            CurrentValue = smartThrow.config.allowWallBounce,
+            Callback = function(enabled)
+                smartThrow.config.allowWallBounce = enabled == true
+                refreshSmartThrowSummary()
+            end,
+        })
+
+        throwPhysicsTarget:CreateToggle({
+            Name = "High Arc Lob Over Cover",
+            Content = "Allow steep high-arc throws to clear tall walls, rocks, and rooftops",
+            Flag = "dropzone_smart_throw_high_arc",
+            CurrentValue = smartThrow.config.allowHighArc,
+            Callback = function(enabled)
+                smartThrow.config.allowHighArc = enabled == true
+            end,
+        })
+
+        throwPhysicsTarget:CreateToggle({
+            Name = "Auto Underhand (Close Range)",
+            Content = "Automatically switch to underhand throws when close to target or under low ceilings",
+            Flag = "dropzone_smart_throw_underhand",
+            CurrentValue = smartThrow.config.allowUnderhand,
+            Callback = function(enabled)
+                smartThrow.config.allowUnderhand = enabled == true
+            end,
+        })
+
+        throwPhysicsTarget:CreateToggle({
+            Name = "Target Move Prediction",
+            Content = "Lead moving targets horizontally (wall-clamped so throws do not aim inside walls)",
+            Flag = "dropzone_smart_throw_move_pred",
+            CurrentValue = smartThrow.config.movePrediction,
+            Callback = function(enabled)
+                smartThrow.config.movePrediction = enabled == true
+            end,
+        })
+
+        throwPhysicsTarget:CreateToggle({
+            Name = "3D Trajectory & Blast Preview",
+            Content = "Draw the calculated 3D arc, landing ring, blast/fire radius, and predicted damage label",
+            Flag = "dropzone_smart_throw_preview",
+            CurrentValue = smartThrow.config.showTrajectory,
+            Callback = function(enabled)
+                smartThrow.config.showTrajectory = enabled == true
+                if not smartThrow.config.showTrajectory and smartThrow.hidePreview then
+                    smartThrow:hidePreview()
+                end
+            end,
+        })
+    end
+
+    setupSmartThrowSection()
 
     local function setupCombatUtilitiesSection()
         local autoDoorsEnabled = false
