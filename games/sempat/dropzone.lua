@@ -684,6 +684,31 @@ local function createCombatTab()
         hookedVehicle = nil,
     }
 
+    local autoPeek = {
+        enabled = false,
+        unpeekOnReload = true,
+        holdDelay = 0.30,
+        cameraOffsetStuds = 0.55 / 0.36, -- MovementConfig.Lean.CameraOffset (0.55m -> ~1.528 st)
+        bodyRayDist = 2.3,               -- MovementClientService lean wall check distance
+        bodyMinDist = 1.6,
+        bodyRangeDist = 0.7,
+        eyeCollisionRadius = 0.4,        -- CameraConfig.TPP.CollisionRadius
+        minLeanFraction = 0.35,
+        minSideShiftStuds = 0.55,
+        switchCooldown = 0.22,
+        centerClearGrace = 0.15,
+        heldSide = 0,                    -- -1 = Left, 0 = None, 1 = Right
+        heldMode = "Hold",
+        lastValidAt = 0,
+        lastSwitchAt = 0,
+        lastToggleAt = 0,
+        centerClearSince = nil,
+        movementService = nil,
+        lastMovementTry = 0,
+        settingsService = nil,
+        lastSettingsTry = 0,
+    }
+
     local function dropdownFirst(valueOrTable)
         if type(valueOrTable) == "table" then
             return valueOrTable[1]
@@ -1275,7 +1300,7 @@ local function createCombatTab()
         return false
     end
 
-    local function isTargetVisible(camPos, targetPos, targetCharacter, localCharacter, camService)
+    local function buildVisibilityIgnoreList(localCharacter, targetCharacter)
         local baseIgnore = {}
         local currentCam = Workspace.CurrentCamera
         if currentCam then
@@ -1300,6 +1325,11 @@ local function createCombatTab()
                 end
             end
         end
+        return baseIgnore
+    end
+
+    local function isTargetVisible(camPos, targetPos, targetCharacter, localCharacter, camService)
+        local baseIgnore = buildVisibilityIgnoreList(localCharacter, targetCharacter)
 
         if not hasClearLineOfSight(camPos, targetPos, targetCharacter, baseIgnore) then
             return false
@@ -1436,7 +1466,7 @@ local function createCombatTab()
         return secondary < bestSecondary
     end
 
-    local function resolveBestEnemyTarget(camera, localCharacter, camPos, camService, maxDistanceOverride)
+    local function resolveBestEnemyTarget(camera, localCharacter, camPos, camService, maxDistanceOverride, preserveLockOnMiss)
         local viewportSize = camera.ViewportSize
         local centerX = viewportSize.X * 0.5
         local centerY = viewportSize.Y * 0.5
@@ -1475,13 +1505,15 @@ local function createCombatTab()
             end
         end
 
-        if lockedTargetModel ~= nil then
-            lockedTargetModel = nil
-            aimHumanizer:notifyTargetLost()
-        end
+        if not preserveLockOnMiss then
+            if lockedTargetModel ~= nil then
+                lockedTargetModel = nil
+                aimHumanizer:notifyTargetLost()
+            end
 
-        if not aimHumanizer:canAcquireNewTarget() then
-            return nil, nil
+            if not aimHumanizer:canAcquireNewTarget() then
+                return nil, nil
+            end
         end
 
         local bestModel = nil
@@ -1526,10 +1558,19 @@ local function createCombatTab()
             end
         end
 
-        lockedTargetModel = bestModel
         if bestModel then
+            if lockedTargetModel ~= nil and lockedTargetModel ~= bestModel then
+                aimHumanizer:notifyTargetLost()
+                if not aimHumanizer:canAcquireNewTarget() then
+                    lockedTargetModel = nil
+                    return nil, nil
+                end
+            end
+            lockedTargetModel = bestModel
             aimHumanizer.lockedZone = bestZone
             aimHumanizer:notifyTargetActive(bestModel)
+        elseif not preserveLockOnMiss then
+            lockedTargetModel = nil
         end
         return bestModel, bestPos
     end
@@ -1807,25 +1848,25 @@ local function createCombatTab()
     local function getAutoShootReadyWeapon(localCharacter)
         local wcs = resolveWeaponClientService()
         if not wcs then
-            return nil, nil
+            return nil, nil, "other"
         end
         local okStats, stats = pcall(wcs.getStats)
         if not okStats or type(stats) ~= "table" or stats.isGun ~= true or stats.flare == true then
-            return nil, nil
+            return nil, nil, "other"
         end
         local okState, state = pcall(wcs.getState)
         if not okState or type(state) ~= "table" then
-            return nil, nil
+            return nil, nil, "other"
         end
         if state.equipping == true then
-            return nil, nil
+            return nil, nil, "other"
         end
         if localCharacter:GetAttribute("InVehicle") == true and localCharacter:GetAttribute("VehicleSeat") == 1 and state.slot ~= "Pistol" then
-            return nil, nil
+            return nil, nil, "other"
         end
         local isShellReload = type(stats.reload) == "table" and stats.reload.Shell == true
         if state.reloading == true and not isShellReload then
-            return nil, nil
+            return nil, nil, "reloading"
         end
         local ammo = tonumber(state.ammo) or 0
         if ammo <= 0 then
@@ -1835,9 +1876,508 @@ local function createCombatTab()
                 autoShoot.lastReloadAt = now
                 pcall(wcs.reload)
             end
-            return nil, nil
+            return nil, nil, "reloading"
         end
-        return state, stats
+        return state, stats, nil
+    end
+
+    local function resolveMovementClientService()
+        if autoPeek.movementService ~= nil then
+            return autoPeek.movementService
+        end
+        local now = os.clock()
+        if now - autoPeek.lastMovementTry < 1 then
+            return nil
+        end
+        autoPeek.lastMovementTry = now
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local gameplay = systems and systems:FindFirstChild("Gameplay")
+        local moveSys = gameplay and gameplay:FindFirstChild("MovementSystem")
+        local pkg = moveSys and moveSys:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("MovementClientService")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" and type(mod.getState) == "function" then
+                autoPeek.movementService = mod
+                return mod
+            end
+        end
+        return nil
+    end
+
+    local function resolveSettingsClientService()
+        if autoPeek.settingsService ~= nil then
+            return autoPeek.settingsService
+        end
+        local now = os.clock()
+        if now - autoPeek.lastSettingsTry < 1 then
+            return nil
+        end
+        autoPeek.lastSettingsTry = now
+
+        local relocated = ReplicatedStorage:FindFirstChild("RELOCATED_MODULES")
+        local systems = relocated and relocated:FindFirstChild("Systems")
+        local core = systems and systems:FindFirstChild("Core")
+        local settingsSys = core and core:FindFirstChild("SettingsSystem")
+        local pkg = settingsSys and settingsSys:FindFirstChild("SystemPackage")
+        local modScript = pkg and pkg:FindFirstChild("SettingsClientService")
+        if modScript and modScript:IsA("ModuleScript") then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" and type(mod.get) == "function" then
+                autoPeek.settingsService = mod
+                return mod
+            end
+        end
+        return nil
+    end
+
+    local function getEffectiveLeanMode(inputSvc)
+        local settingsSvc = resolveSettingsClientService()
+        local isPad = false
+        if inputSvc and type(inputSvc.padActive) == "function" then
+            local okPad, res = pcall(inputSvc.padActive)
+            isPad = okPad and res == true
+        end
+        if settingsSvc then
+            local key = isPad and "PadLeanMode" or "LeanMode"
+            local okMode, mode = pcall(settingsSvc.get, key)
+            if okMode and (mode == "Hold" or mode == "Toggle") then
+                return mode
+            end
+        end
+        return isPad and "Toggle" or "Hold"
+    end
+
+    local function isActionPhysicallyHeld(inputSvc, actionName, defaultKeyCode)
+        local binds = nil
+        if inputSvc and type(inputSvc.getKeybinds) == "function" then
+            local okBinds, tbl = pcall(inputSvc.getKeybinds)
+            if okBinds and type(tbl) == "table" and type(tbl[actionName]) == "table" then
+                binds = tbl[actionName]
+            end
+        end
+        if binds and #binds > 0 then
+            for _, bind in ipairs(binds) do
+                if typeof(bind) == "EnumItem" then
+                    if bind.EnumType == Enum.KeyCode then
+                        local okDown, down = pcall(UserInputService.IsKeyDown, UserInputService, bind)
+                        if okDown and down then
+                            return true
+                        end
+                    elseif bind.EnumType == Enum.UserInputType then
+                        local okDown, down = pcall(UserInputService.IsMouseButtonPressed, UserInputService, bind)
+                        if okDown and down then
+                            return true
+                        end
+                    end
+                end
+            end
+            return false
+        end
+        if defaultKeyCode then
+            local okDown, down = pcall(UserInputService.IsKeyDown, UserInputService, defaultKeyCode)
+            return okDown and down == true
+        end
+        return false
+    end
+
+    local function getMovementLeanInfo(localCharacter)
+        local moveSvc = resolveMovementClientService()
+        if moveSvc then
+            local okState, st = pcall(moveSvc.getState)
+            if okState and type(st) == "table" then
+                return tonumber(st.lean) or 0,
+                    tostring(st.stance or "Stand"),
+                    st.sprinting == true,
+                    st.swimming == true,
+                    st.vaulting == true
+            end
+        end
+        if localCharacter then
+            return tonumber(localCharacter:GetAttribute("Lean")) or 0,
+                tostring(localCharacter:GetAttribute("Stance") or "Stand"),
+                false,
+                false,
+                false
+        end
+        return 0, "Stand", false, false, false
+    end
+
+    local function canAutoPeekNow(localCharacter)
+        if not (localCharacter and localCharacter.Parent) then
+            return false, false, 0, "Stand"
+        end
+        if
+            localCharacter:GetAttribute("InVehicle") == true
+            or localCharacter:GetAttribute("Knocked") == true
+            or localCharacter:GetAttribute("Eliminated") == true
+            or localCharacter:GetAttribute("Deploy") ~= nil
+            or localCharacter:GetAttribute("UsingItem") ~= nil
+        then
+            return false, false, 0, "Stand"
+        end
+        local lean, stance, sprinting, swimming, vaulting = getMovementLeanInfo(localCharacter)
+        if stance == "Prone" or sprinting or swimming or vaulting then
+            return false, false, lean, stance
+        end
+        local inputSvc = resolveInputClientService()
+        if not inputSvc then
+            return false, false, lean, stance
+        end
+        local leftHeld = isActionPhysicallyHeld(inputSvc, "LeanLeft", Enum.KeyCode.Q)
+        local rightHeld = isActionPhysicallyHeld(inputSvc, "LeanRight", Enum.KeyCode.E)
+        if leftHeld or rightHeld then
+            return false, true, lean, stance
+        end
+        return true, false, lean, stance
+    end
+
+    local function releaseAutoPeek(forceImmediate, localCharacter)
+        local side = autoPeek.heldSide
+        if side == 0 then
+            autoPeek.centerClearSince = nil
+            return
+        end
+        if not forceImmediate and (os.clock() - autoPeek.lastValidAt) < autoPeek.holdDelay then
+            return
+        end
+
+        local mode = autoPeek.heldMode or "Hold"
+        autoPeek.heldSide = 0
+        autoPeek.centerClearSince = nil
+
+        local inputSvc = resolveInputClientService()
+        if not (inputSvc and type(inputSvc.trigger) == "function") then
+            return
+        end
+
+        local actionName = side < 0 and "LeanLeft" or "LeanRight"
+        local defaultKey = side < 0 and Enum.KeyCode.Q or Enum.KeyCode.E
+
+        if mode == "Toggle" then
+            -- Dropzone auto-resets toggle lean internally when sprinting/prone/swimming/vehicle;
+            -- only untoggle if character is still able to lean and actually leaned on our side.
+            local canLean, _, lean = canAutoPeekNow(localCharacter)
+            if canLean and ((lean * side) > 0.05 or (os.clock() - autoPeek.lastToggleAt) < 0.25) then
+                pcall(inputSvc.trigger, actionName, "Tap")
+            end
+        else
+            if not isActionPhysicallyHeld(inputSvc, actionName, defaultKey) then
+                pcall(inputSvc.trigger, actionName, "End")
+            end
+        end
+    end
+
+    local function applyAutoPeekSide(targetSide, localCharacter, currentLean)
+        if targetSide ~= -1 and targetSide ~= 1 then
+            return false
+        end
+        local inputSvc = resolveInputClientService()
+        if not (inputSvc and type(inputSvc.trigger) == "function") then
+            return false
+        end
+        if
+            isActionPhysicallyHeld(inputSvc, "LeanLeft", Enum.KeyCode.Q)
+            or isActionPhysicallyHeld(inputSvc, "LeanRight", Enum.KeyCode.E)
+        then
+            autoPeek.heldSide = 0
+            autoPeek.centerClearSince = nil
+            return false
+        end
+
+        local now = os.clock()
+        local mode = getEffectiveLeanMode(inputSvc)
+        local actionName = targetSide < 0 and "LeanLeft" or "LeanRight"
+
+        if autoPeek.heldSide == targetSide then
+            if mode == "Hold" and type(inputSvc.isDown) == "function" then
+                local okDown, down = pcall(inputSvc.isDown, actionName)
+                if okDown and not down then
+                    pcall(inputSvc.trigger, actionName, "Begin")
+                end
+            end
+            return true
+        end
+
+        if autoPeek.heldSide ~= 0 and (now - autoPeek.lastSwitchAt) < autoPeek.switchCooldown then
+            return false
+        end
+
+        if mode == "Toggle" then
+            -- If the player already manually toggled lean onto this side, avoid toggling it back off.
+            if autoPeek.heldSide == 0 and ((currentLean or 0) * targetSide) > 0.35 then
+                return false
+            end
+            pcall(inputSvc.trigger, actionName, "Tap")
+            autoPeek.lastToggleAt = now
+        else
+            if autoPeek.heldSide ~= 0 then
+                local oldAction = autoPeek.heldSide < 0 and "LeanLeft" or "LeanRight"
+                local oldKey = autoPeek.heldSide < 0 and Enum.KeyCode.Q or Enum.KeyCode.E
+                if not isActionPhysicallyHeld(inputSvc, oldAction, oldKey) then
+                    pcall(inputSvc.trigger, oldAction, "End")
+                end
+            end
+            pcall(inputSvc.trigger, actionName, "Begin")
+        end
+
+        autoPeek.heldSide = targetSide
+        autoPeek.heldMode = mode
+        autoPeek.lastSwitchAt = now
+        return true
+    end
+
+    local function getUnleanedCenterOrigin(camPos, localCharacter, camService, currentLean, camera)
+        if localCharacter and camService and type(camService.getEye) == "function" then
+            local okEye, eyePos, leanVec = pcall(camService.getEye, localCharacter)
+            if okEye and typeof(eyePos) == "Vector3" and typeof(leanVec) == "Vector3" then
+                return eyePos - leanVec, camPos - leanVec
+            end
+        end
+
+        local rawEye = camPos
+        if localCharacter then
+            local head = localCharacter:FindFirstChild("Head")
+            if head and head:IsA("BasePart") then
+                rawEye = head.Position
+            end
+        end
+        local camRight = camera.CFrame.RightVector
+        local flatRight = Vector3.new(camRight.X, 0, camRight.Z)
+        if flatRight.Magnitude > 0.01 then
+            local approxLean = flatRight.Unit * ((currentLean or 0) * autoPeek.cameraOffsetStuds)
+            return rawEye - approxLean, camPos - approxLean
+        end
+        return rawEye, camPos
+    end
+
+    local function computePeekSideInfo(dir, localCharacter, camera, centerEyePos, centerCamPos, stance, baseIgnore)
+        local hrp = localCharacter and localCharacter:FindFirstChild("HumanoidRootPart")
+        if not (hrp and hrp:IsA("BasePart")) then
+            return nil
+        end
+
+        local camRight = camera.CFrame.RightVector
+        local flatRight = Vector3.new(camRight.X, 0, camRight.Z)
+        if flatRight.Magnitude < 0.01 then
+            local hrpRight = hrp.CFrame.RightVector
+            flatRight = Vector3.new(hrpRight.X, 0, hrpRight.Z)
+        end
+        if flatRight.Magnitude < 0.01 then
+            return nil
+        end
+        flatRight = flatRight.Unit
+
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = baseIgnore
+        params.IgnoreWater = true
+        pcall(function()
+            params.RespectCanCollide = true
+        end)
+
+        -- Mirror MovementClientService side-wall lean clamp (2.3 st ray along HRP.RightVector)
+        local bodyOrigin = hrp.Position + Vector3.new(0, stance == "Crouch" and 0.2 or 1, 0)
+        local bodyHit = Workspace:Raycast(bodyOrigin, hrp.CFrame.RightVector * (dir * autoPeek.bodyRayDist), params)
+        local maxLean = 1
+        if bodyHit and math.abs(bodyHit.Normal.Y) < 0.5 and not shouldPassThroughObstacle(bodyHit.Instance) then
+            maxLean = math.clamp((bodyHit.Distance - autoPeek.bodyMinDist) / autoPeek.bodyRangeDist, 0, 1)
+        end
+        if maxLean < autoPeek.minLeanFraction then
+            return nil
+        end
+
+        -- Mirror CameraClientService eye spherecast clamp (0.4 st radius along camera horizontal RightVector)
+        local desiredShift = maxLean * autoPeek.cameraOffsetStuds
+        local shiftDir = flatRight * dir
+        local actualShift = desiredShift
+        local okSphere, sphereHit = pcall(Workspace.Spherecast, Workspace, centerEyePos, autoPeek.eyeCollisionRadius, shiftDir * desiredShift, params)
+        if not okSphere then
+            sphereHit = Workspace:Raycast(centerEyePos, shiftDir * desiredShift, params)
+        end
+        if sphereHit and not shouldPassThroughObstacle(sphereHit.Instance) then
+            actualShift = math.max(0, sphereHit.Distance - 0.05)
+        end
+        if actualShift < autoPeek.minSideShiftStuds then
+            return nil
+        end
+
+        local offsetVec = shiftDir * actualShift
+        return {
+            dir = dir,
+            maxLean = maxLean,
+            shift = actualShift,
+            eyePos = centerEyePos + offsetVec,
+            camPos = centerCamPos + offsetVec,
+        }
+    end
+
+    local function isPointVisibleFromPeekSide(sideInfo, targetPos, targetCharacter, baseIgnore)
+        if not sideInfo then
+            return false
+        end
+        if not hasClearLineOfSight(sideInfo.eyePos, targetPos, targetCharacter, baseIgnore) then
+            return false
+        end
+        if (sideInfo.camPos - sideInfo.eyePos).Magnitude > 0.8 then
+            if not hasClearLineOfSight(sideInfo.camPos, targetPos, targetCharacter, baseIgnore) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function isTargetVisibleFromCenter(camPos, targetPos, targetCharacter, localCharacter, camService, currentLean, camera)
+        local baseIgnore = buildVisibilityIgnoreList(localCharacter, targetCharacter)
+        local centerEyePos, centerCamPos = getUnleanedCenterOrigin(camPos, localCharacter, camService, currentLean, camera)
+        if not hasClearLineOfSight(centerEyePos, targetPos, targetCharacter, baseIgnore) then
+            return false
+        end
+        if (centerCamPos - centerEyePos).Magnitude > 0.8 then
+            if not hasClearLineOfSight(centerCamPos, targetPos, targetCharacter, baseIgnore) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function choosePeekSideForPoint(targetPos, targetCharacter, centerEyePos, leftSide, rightSide, baseIgnore, preferTppRight)
+        local leftOk = isPointVisibleFromPeekSide(leftSide, targetPos, targetCharacter, baseIgnore)
+        local rightOk = isPointVisibleFromPeekSide(rightSide, targetPos, targetCharacter, baseIgnore)
+        if leftOk and not rightOk then
+            return -1
+        elseif rightOk and not leftOk then
+            return 1
+        elseif leftOk and rightOk then
+            if autoPeek.heldSide == -1 or autoPeek.heldSide == 1 then
+                return autoPeek.heldSide
+            end
+            if math.abs(rightSide.shift - leftSide.shift) >= 0.25 then
+                return rightSide.shift > leftSide.shift and 1 or -1
+            end
+            if preferTppRight then
+                return 1
+            end
+            local toTarget = targetPos - centerEyePos
+            local leftDot = (leftSide.eyePos - centerEyePos):Dot(toTarget)
+            local rightDot = (rightSide.eyePos - centerEyePos):Dot(toTarget)
+            return rightDot >= leftDot and 1 or -1
+        end
+        return nil
+    end
+
+    local function resolveAutoPeekTarget(camera, localCharacter, camPos, camService, maxDistanceOverride, currentLean, stance)
+        local baseIgnore = buildVisibilityIgnoreList(localCharacter, nil)
+        local centerEyePos, centerCamPos = getUnleanedCenterOrigin(camPos, localCharacter, camService, currentLean, camera)
+        local leftSide = computePeekSideInfo(-1, localCharacter, camera, centerEyePos, centerCamPos, stance, baseIgnore)
+        local rightSide = computePeekSideInfo(1, localCharacter, camera, centerEyePos, centerCamPos, stance, baseIgnore)
+        if not (leftSide or rightSide) then
+            return nil, nil, nil
+        end
+
+        local preferTppRight = (centerCamPos - centerEyePos).Magnitude > 0.8
+        local viewportSize = camera.ViewportSize
+        local centerX = viewportSize.X * 0.5
+        local centerY = viewportSize.Y * 0.5
+        local isNearestMode = string.lower(tostring(aimbotTargetPart or "head")) == "nearest"
+        local maxDist = math.min(maxDistanceOverride or AIMBOT_MAX_DISTANCE, AIMBOT_MAX_DISTANCE)
+
+        local function rawScreenDist(pos)
+            return getScreenDistanceInFov(camera, pos, centerX, centerY, math.huge)
+        end
+
+        local function evalCandidate(enemyModel, isLocked)
+            local quickPart = enemyModel:FindFirstChild("Head") or enemyModel:FindFirstChild("HumanoidRootPart")
+            if quickPart and quickPart:IsA("BasePart") and (quickPart.Position - camPos).Magnitude > (maxDist + 10) then
+                return nil
+            end
+            local targetPos = nil
+            local pickedZone = nil
+            local chosenSide = nil
+            if isNearestMode then
+                local visFn = function(pos)
+                    return choosePeekSideForPoint(pos, enemyModel, centerEyePos, leftSide, rightSide, baseIgnore, preferTppRight) ~= nil
+                end
+                targetPos, pickedZone = aimHumanizer:resolveNearestZonePos(enemyModel, getTargetPartPosition, rawScreenDist, isLocked, visFn)
+                if targetPos then
+                    chosenSide = choosePeekSideForPoint(targetPos, enemyModel, centerEyePos, leftSide, rightSide, baseIgnore, preferTppRight)
+                end
+            else
+                targetPos = getTargetPartPosition(enemyModel, aimbotTargetPart)
+            end
+            if not targetPos then
+                return nil
+            end
+            local dist = (targetPos - camPos).Magnitude
+            if dist <= 1 or dist > maxDist then
+                return nil
+            end
+            local screenDist = getScreenDistanceInFov(camera, targetPos, centerX, centerY, aimbotFovRadius)
+            if not screenDist and isLocked and (aimbotBulletDrop or aimbotMovePrediction) then
+                local _, compensatedPos = computeBallisticsAim(camPos, targetPos, enemyModel)
+                screenDist = getScreenDistanceInFov(camera, compensatedPos, centerX, centerY, aimbotFovRadius)
+            end
+            if not screenDist then
+                return nil
+            end
+            if not chosenSide then
+                chosenSide = choosePeekSideForPoint(targetPos, enemyModel, centerEyePos, leftSide, rightSide, baseIgnore, preferTppRight)
+            end
+            if not chosenSide then
+                return nil
+            end
+            return targetPos, pickedZone, chosenSide, screenDist, dist
+        end
+
+        if lockedTargetModel and isValidEnemyCharacter(localCharacter, lockedTargetModel) then
+            local lockedPos, _, lockedSide = evalCandidate(lockedTargetModel, true)
+            if lockedPos and lockedSide then
+                aimHumanizer:notifyTargetActive(lockedTargetModel)
+                return lockedTargetModel, lockedPos, lockedSide
+            end
+        end
+
+        if lockedTargetModel ~= nil then
+            lockedTargetModel = nil
+            aimHumanizer:notifyTargetLost()
+        end
+
+        if not aimHumanizer:canAcquireNewTarget() then
+            return nil, nil, nil
+        end
+
+        local bestModel = nil
+        local bestPos = nil
+        local bestSide = nil
+        local bestZone = nil
+        local bestBucket = math.huge
+        local bestPrimary = math.huge
+        local bestSecondary = math.huge
+
+        for _, enemyModel in ipairs(collectEnemyCandidates(localCharacter)) do
+            local targetPos, pickedZone, chosenSide, screenDist, dist = evalCandidate(enemyModel, false)
+            if targetPos and chosenSide then
+                local bucket, primary, secondary = scoreEnemyCandidate(enemyModel, screenDist, dist)
+                if isBetterCandidate(bucket, primary, secondary, bestBucket, bestPrimary, bestSecondary) then
+                    bestBucket = bucket
+                    bestPrimary = primary
+                    bestSecondary = secondary
+                    bestModel = enemyModel
+                    bestPos = targetPos
+                    bestSide = chosenSide
+                    bestZone = pickedZone
+                end
+            end
+        end
+
+        if bestModel then
+            lockedTargetModel = bestModel
+            aimHumanizer.lockedZone = bestZone
+            aimHumanizer:notifyTargetActive(bestModel)
+        end
+        return bestModel, bestPos, bestSide
     end
 
     local function applyAimDirection(camService, camPos, dir, compensatedTargetPos)
@@ -1985,6 +2525,7 @@ local function createCombatTab()
         if not camera then
             resetAutoShootScopeTracking()
             releaseAutoShootTrigger()
+            releaseAutoPeek(true, nil)
             lockedTargetModel = nil
             aimHumanizer:reset(true)
             return
@@ -1995,10 +2536,10 @@ local function createCombatTab()
 
         -- Auto Shoot with Aimbot: combines all Aimbot settings (Target, Priority, Wall Check,
         -- Bullet Drop, Movement Prediction, Smoothness, Max Turn Speed, Switch Delay,
-        -- Micro-Sway, Deadzone, and FOV) with automatic firing and no recoil.
+        -- Micro-Sway, Deadzone, and FOV) with automatic firing, Smart Auto Peek, and no recoil.
         if autoShoot.enabled then
             if canRunAutoShootNow(localCharacter, camService) then
-                local weaponState, weaponStats = getAutoShootReadyWeapon(localCharacter)
+                local weaponState, weaponStats, weaponUnreadyReason = getAutoShootReadyWeapon(localCharacter)
                 if weaponState and weaponStats then
                     local scopeAllowed = true
                     local scopeReady = true
@@ -2009,8 +2550,90 @@ local function createCombatTab()
                     end
 
                     if scopeAllowed then
+                        local now = os.clock()
                         local camPos, currentLook = getAimCameraRay(camService, camera)
-                        local autoModel, autoPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService, autoShoot.range)
+                        local canPeek, isManualLean, currentLean, currentStance = false, false, 0, "Stand"
+                        if autoPeek.enabled then
+                            canPeek, isManualLean, currentLean, currentStance = canAutoPeekNow(localCharacter)
+                            if not canPeek then
+                                if isManualLean then
+                                    autoPeek.heldSide = 0
+                                    autoPeek.centerClearSince = nil
+                                else
+                                    releaseAutoPeek(true, localCharacter)
+                                end
+                            end
+                        elseif autoPeek.heldSide ~= 0 then
+                            releaseAutoPeek(true, localCharacter)
+                        end
+
+                        local preserveLock = autoPeek.enabled and canPeek
+                        local autoModel, autoPos = resolveBestEnemyTarget(camera, localCharacter, camPos, camService, autoShoot.range, preserveLock)
+                        local peekWaitingForClear = false
+
+                        if autoModel and autoPos then
+                            if autoPeek.enabled and canPeek then
+                                if autoPeek.heldSide ~= 0 then
+                                    -- Keep holding peek while cover still blocks unleaned center; un-peek once center stays clear.
+                                    if isTargetVisibleFromCenter(camPos, autoPos, autoModel, localCharacter, camService, currentLean, camera) then
+                                        autoPeek.centerClearSince = autoPeek.centerClearSince or now
+                                        if (now - autoPeek.centerClearSince) >= autoPeek.centerClearGrace then
+                                            releaseAutoPeek(true, localCharacter)
+                                        end
+                                    elseif not aimbotWallCheck and not isTargetVisible(camPos, autoPos, autoModel, localCharacter, camService) then
+                                        local baseIgnore = buildVisibilityIgnoreList(localCharacter, autoModel)
+                                        local centerEyePos, centerCamPos = getUnleanedCenterOrigin(camPos, localCharacter, camService, currentLean, camera)
+                                        local leftSide = computePeekSideInfo(-1, localCharacter, camera, centerEyePos, centerCamPos, currentStance, baseIgnore)
+                                        local rightSide = computePeekSideInfo(1, localCharacter, camera, centerEyePos, centerCamPos, currentStance, baseIgnore)
+                                        local preferTppRight = (centerCamPos - centerEyePos).Magnitude > 0.8
+                                        local chosenSide = choosePeekSideForPoint(autoPos, autoModel, centerEyePos, leftSide, rightSide, baseIgnore, preferTppRight)
+                                        if chosenSide then
+                                            autoPeek.lastValidAt = now
+                                            autoPeek.centerClearSince = nil
+                                            applyAutoPeekSide(chosenSide, localCharacter, currentLean)
+                                            peekWaitingForClear = true
+                                        else
+                                            releaseAutoPeek(false, localCharacter)
+                                        end
+                                    else
+                                        autoPeek.lastValidAt = now
+                                        autoPeek.centerClearSince = nil
+                                        applyAutoPeekSide(autoPeek.heldSide, localCharacter, currentLean)
+                                    end
+                                elseif not aimbotWallCheck and not isTargetVisible(camPos, autoPos, autoModel, localCharacter, camService) then
+                                    -- Even with wall check off, lean around cover if a side opens a clean shot.
+                                    local baseIgnore = buildVisibilityIgnoreList(localCharacter, autoModel)
+                                    local centerEyePos, centerCamPos = getUnleanedCenterOrigin(camPos, localCharacter, camService, currentLean, camera)
+                                    local leftSide = computePeekSideInfo(-1, localCharacter, camera, centerEyePos, centerCamPos, currentStance, baseIgnore)
+                                    local rightSide = computePeekSideInfo(1, localCharacter, camera, centerEyePos, centerCamPos, currentStance, baseIgnore)
+                                    local preferTppRight = (centerCamPos - centerEyePos).Magnitude > 0.8
+                                    local chosenSide = choosePeekSideForPoint(autoPos, autoModel, centerEyePos, leftSide, rightSide, baseIgnore, preferTppRight)
+                                    if chosenSide then
+                                        autoPeek.lastValidAt = now
+                                        autoPeek.centerClearSince = nil
+                                        applyAutoPeekSide(chosenSide, localCharacter, currentLean)
+                                        peekWaitingForClear = true
+                                    end
+                                end
+                            end
+                        elseif autoPeek.enabled and canPeek then
+                            local peekModel, peekPos, peekSide = resolveAutoPeekTarget(camera, localCharacter, camPos, camService, autoShoot.range, currentLean, currentStance)
+                            if peekModel and peekPos and peekSide then
+                                autoModel = peekModel
+                                autoPos = peekPos
+                                autoPeek.lastValidAt = now
+                                autoPeek.centerClearSince = nil
+                                applyAutoPeekSide(peekSide, localCharacter, currentLean)
+                                peekWaitingForClear = true
+                            else
+                                if lockedTargetModel ~= nil then
+                                    lockedTargetModel = nil
+                                    aimHumanizer:notifyTargetLost()
+                                end
+                                releaseAutoPeek(false, localCharacter)
+                            end
+                        end
+
                         if autoModel and autoPos then
                             local swayedTargetPos = aimHumanizer:applyMicroSway(camPos, autoPos)
                             local aimDir, compensatedTargetPos = computeBallisticsAim(camPos, swayedTargetPos, autoModel)
@@ -2020,12 +2643,13 @@ local function createCombatTab()
                                     applyAimDirection(camService, camPos, steeredDir, compensatedTargetPos)
                                 end
 
-                                -- Wait until smooth/turn-limited steering is aligned AND (when Only On Scope
-                                -- is enabled) the current weapon's scoping animation finishes before firing.
+                                -- Wait until smooth/turn-limited steering is aligned, scoping animation finishes
+                                -- (when Only On Scope is on), AND actual leaned line-of-sight clears cover before firing.
                                 local effectiveDir = steeredDir or currentLook
                                 local angleDeg = math.deg(math.acos(math.clamp(effectiveDir.Unit:Dot(aimDir.Unit), -1, 1)))
                                 local fireThresholdDeg = math.max((tonumber(aimHumanizer.config.deadzoneDeg) or 0) + 1.5, 2.5)
-                                if angleDeg <= fireThresholdDeg and scopeReady then
+                                local lineClear = (not peekWaitingForClear) or isTargetVisible(camPos, autoPos, autoModel, localCharacter, camService)
+                                if angleDeg <= fireThresholdDeg and scopeReady and lineClear then
                                     ensureNoRecoilHooks(camService)
                                     autoShoot.suppressRecoil = true
                                     suppressWeaponBloomAndRecoil(resolveWeaponClientService())
@@ -2038,16 +2662,25 @@ local function createCombatTab()
                                 return
                             end
                         end
+                    else
+                        releaseAutoPeek(true, localCharacter)
                     end
                 else
                     resetAutoShootScopeTracking()
+                    if weaponUnreadyReason == "reloading" then
+                        releaseAutoPeek(autoPeek.unpeekOnReload, localCharacter)
+                    else
+                        releaseAutoPeek(true, localCharacter)
+                    end
                 end
             else
                 resetAutoShootScopeTracking()
+                releaseAutoPeek(true, localCharacter)
             end
             releaseAutoShootTrigger()
         else
             resetAutoShootScopeTracking()
+            releaseAutoPeek(true, localCharacter)
         end
 
         if not canRunAimbotNow(localCharacter, camService) then
@@ -2104,6 +2737,7 @@ local function createCombatTab()
 
     local function stopCombatLoop()
         releaseAutoShootTrigger()
+        releaseAutoPeek(true, resolveLocalCharacter())
         lockedTargetModel = nil
         pendingFallbackTargetPos = nil
         table.clear(targetVelTracker)
@@ -2400,7 +3034,8 @@ local function createCombatTab()
     local autoShootToggle
     local function formatAutoShootSummary()
         local scopeLabel = autoShoot.onlyOnScope and "Only on scope" or "Hip & ADS"
-        return string.format("No recoil · %s · %d st", scopeLabel, math.floor(autoShoot.range + 0.5))
+        local peekLabel = autoPeek.enabled and " · Auto Peek" or ""
+        return string.format("No recoil%s · %s · %d st", peekLabel, scopeLabel, math.floor(autoShoot.range + 0.5))
     end
     local function refreshAutoShootSummary()
         if autoShootToggle and autoShootToggle.SetSummary then
@@ -2423,23 +3058,27 @@ local function createCombatTab()
                 ensureNoRecoilHooks(resolveCameraClientService())
             else
                 releaseAutoShootTrigger()
+                releaseAutoPeek(true, resolveLocalCharacter())
             end
             syncCombatLoop()
             mountNotify({
                 Title = "Auto Shoot",
                 Content = autoShoot.enabled
-                    and ("Enabled (no recoil, " .. aimbotTargetPart .. " inside FOV, priority: " .. aimbotTargetPriority .. ", range: " .. tostring(autoShoot.range) .. " st)")
+                    and ("Enabled (no recoil, " .. aimbotTargetPart .. " inside FOV, priority: " .. aimbotTargetPriority .. ", range: " .. tostring(autoShoot.range) .. " st" .. (autoPeek.enabled and ", Auto Peek" or "") .. ")")
                     or "Disabled",
             })
         end,
     })
 
-    local autoShootTarget = autoShootToggle and autoShootToggle.CreateConfigPanel and autoShootToggle:CreateConfigPanel({
+    local autoShootPanel = autoShootToggle and autoShootToggle.CreateConfigPanel and autoShootToggle:CreateConfigPanel({
         Title = "Auto Shoot Settings",
         Tooltip = "Configure Auto Shoot",
-    }) or MainTab
+    }) or nil
 
-    autoShootTarget:CreateToggle({
+    local autoShootGeneralTarget = autoShootPanel and autoShootPanel:CreateGroup("General") or MainTab
+    local autoShootPeekTarget = autoShootPanel and autoShootPanel:CreateGroup("Smart Auto Peek") or MainTab
+
+    autoShootGeneralTarget:CreateToggle({
         Name = "Auto Shoot Only On Scope",
         Content = "Only fire Auto Shoot after the current weapon finishes its ADS / scoping animation",
         Flag = "dropzone_autoshoot_only_on_scope",
@@ -2454,6 +3093,7 @@ local function createCombatTab()
             elseif not isPlayerOnScope(resolveCameraClientService(), nil) then
                 resetAutoShootScopeTracking()
                 releaseAutoShootTrigger()
+                releaseAutoPeek(true, resolveLocalCharacter())
             end
             refreshAutoShootSummary()
             mountNotify({
@@ -2463,7 +3103,7 @@ local function createCombatTab()
         end,
     })
 
-    autoShootTarget:CreateSlider({
+    autoShootGeneralTarget:CreateSlider({
         Name = "Auto Shoot Range",
         Content = "Max distance to auto-acquire and shoot nearby enemies",
         Flag = "dropzone_autoshoot_range",
@@ -2476,6 +3116,52 @@ local function createCombatTab()
             if parsed then
                 autoShoot.range = math.clamp(parsed, 50, 2800)
                 refreshAutoShootSummary()
+            end
+        end,
+    })
+
+    autoShootPeekTarget:CreateToggle({
+        Name = "Auto Peek (Smart Left/Right)",
+        Content = "Automatically lean left or right around cover when an enemy in FOV is blocked from center, then wait for clear LOS before shooting",
+        Flag = "dropzone_autoshoot_auto_peek",
+        CurrentValue = autoPeek.enabled,
+        Callback = function(enabled)
+            autoPeek.enabled = enabled == true
+            if not autoPeek.enabled then
+                releaseAutoPeek(true, resolveLocalCharacter())
+            end
+            refreshAutoShootSummary()
+            mountNotify({
+                Title = "Auto Peek",
+                Content = autoPeek.enabled
+                    and "Enabled (leans left/right around cover for Auto Shoot)"
+                    or "Disabled",
+            })
+        end,
+    })
+
+    autoShootPeekTarget:CreateToggle({
+        Name = "Un-Peek While Reloading",
+        Content = "Immediately lean back behind cover when reloading or out of ammo",
+        Flag = "dropzone_autoshoot_peek_unpeek_reload",
+        CurrentValue = autoPeek.unpeekOnReload,
+        Callback = function(enabled)
+            autoPeek.unpeekOnReload = enabled == true
+        end,
+    })
+
+    autoShootPeekTarget:CreateSlider({
+        Name = "Peek Release Delay",
+        Content = "How long to hold the lean after a target disappears before returning behind cover",
+        Flag = "dropzone_autoshoot_peek_hold_delay",
+        Range = { 0.05, 1.0 },
+        Increment = 0.05,
+        Suffix = "s",
+        CurrentValue = autoPeek.holdDelay,
+        Callback = function(value)
+            local parsed = parseSliderNumber(value)
+            if parsed then
+                autoPeek.holdDelay = math.clamp(parsed, 0.05, 1.0)
             end
         end,
     })
